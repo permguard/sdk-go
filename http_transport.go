@@ -94,21 +94,16 @@ func (transport *httpTransport) call(
 		request.Header.Set("Content-Type", "application/json")
 	}
 
+	// An error here is an answer the data plane never gave (BUG-0284).
 	response, err := transport.client.Do(request)
 	if err != nil {
-		if failure := clientFailure(ctx, err); failure != nil {
-			return failure
-		}
-		return fmt.Errorf("call Permguard HTTP endpoint: %w", err)
+		return clientFailure(ctx, err)
 	}
 	defer response.Body.Close()
 
 	payload, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if err != nil {
-		if failure := clientFailure(ctx, err); failure != nil {
-			return failure
-		}
-		return fmt.Errorf("read Permguard HTTP response: %w", err)
+		return clientFailure(ctx, err)
 	}
 	if len(payload) > maxResponseBytes {
 		return fmt.Errorf("read Permguard HTTP response: body exceeds %d bytes", maxResponseBytes)

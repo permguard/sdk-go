@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 
 	"google.golang.org/grpc/codes"
 )
@@ -23,8 +22,9 @@ const (
 )
 
 // clientFailure is the refusal of a call that failed in the client: a timeout, or a data plane
-// that could not be reached. The caller's own cancellation is answered with the context's error.
-// It answers nil when err is neither.
+// that could not be reached, whatever kept it from answering (a refused, reset or closed
+// connection, a name that does not resolve, a TLS handshake that fails), as gRPC reports them.
+// The caller's own cancellation is answered with the context's error.
 func clientFailure(ctx context.Context, err error) error {
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return ctx.Err()
@@ -44,15 +44,11 @@ func clientFailure(ctx context.Context, err error) error {
 			Message: "the data plane did not answer within the call's timeout",
 		}
 	}
-	var dial *net.OpError
-	if errors.As(err, &dial) {
-		return &Refusal{
-			Class:   ClassUnavailable,
-			Code:    CodeUnreachable,
-			Message: fmt.Sprintf("the data plane could not be reached: %v", err),
-		}
+	return &Refusal{
+		Class:   ClassUnavailable,
+		Code:    CodeUnreachable,
+		Message: fmt.Sprintf("the data plane could not be reached: %v", err),
 	}
-	return nil
 }
 
 // Refusal is a structured PDP error. A deny is not a Refusal: it is a

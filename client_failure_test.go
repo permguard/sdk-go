@@ -199,3 +199,52 @@ func TestContextValuesFollowTheServersRuleOnBothTransports(t *testing.T) {
 		_ = client.Close()
 	}
 }
+
+// misbehavingListener serves on loopback until its test ends, handing every connection it accepts
+// to serve.
+func misbehavingListener(t *testing.T, serve func(net.Conn)) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			connection, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go serve(connection)
+		}
+	}()
+	return listener.Addr().String()
+}
+
+// BUG-0284: a peer that accepts the connection and closes it, and a TLS call to a port that speaks
+// plaintext, never answer the call: the same refusal as a data plane that cannot be reached, on
+// both transports.
+func TestAPeerThatClosesOrSpeaksNoTLSIsTheSameRefusalOnBothTransports(t *testing.T) {
+	closing := misbehavingListener(t, func(connection net.Conn) { _ = connection.Close() })
+	plaintext := misbehavingListener(t, func(connection net.Conn) {
+		defer connection.Close()
+		_ = connection.SetDeadline(time.Now().Add(5 * time.Second))
+		_, _ = connection.Read(make([]byte, 4096))
+		_, _ = connection.Write([]byte("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+	})
+	for _, endpoint := range []string{
+		"http://" + closing, "grpc://" + closing,
+		"https://" + plaintext, "grpcs://" + plaintext,
+	} {
+		client, err := NewClient(endpoint, WithTimeout(5*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.Evaluate(context.Background(), &EvaluateRequest{Zone: "acme", Ledger: "main"})
+		refusal := refusalOf(t, err)
+		if refusal.Class != ClassUnavailable || refusal.Code != CodeUnreachable {
+			t.Fatalf("%s: refusal = %+v", endpoint, refusal)
+		}
+		_ = client.Close()
+	}
+}

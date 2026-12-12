@@ -150,10 +150,7 @@ func (transport *grpcTransport) outgoing(ctx context.Context) context.Context {
 func refusalFromGRPC(ctx context.Context, err error, header, trailer metadata.MD) error {
 	held, ok := status.FromError(err)
 	if !ok {
-		if failure := clientFailure(ctx, err); failure != nil {
-			return failure
-		}
-		return fmt.Errorf("call Permguard gRPC endpoint: %w", err)
+		return clientFailure(ctx, err)
 	}
 	lookup := func(key string) string {
 		if value := trailer.Get(key); len(value) > 0 {

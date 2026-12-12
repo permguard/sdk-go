@@ -107,6 +107,7 @@ A ledger whose manifest declares other profiles is asked with the profile's name
 A deny is not an error: it is a successful response with `Decision == false`.
 Validation, authorization, availability and server failures are returned as `*permguard.Refusal`, with their stable `Class` and `Code`.
 A call that fails in the client is a `*permguard.Refusal` too, the same on HTTP and gRPC and in every Permguard SDK: class `unavailable` with code `timeout` when the call's timeout or the context's deadline passed, code `unreachable` when the data plane could not be reached.
+Could not be reached means it never answered: a refused, reset or closed connection, a name that does not resolve, or a TLS handshake that fails.
 A cancellation of your own context is not a refusal: the call returns the context's error.
 
 ## Partition inputs
