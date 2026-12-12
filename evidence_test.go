@@ -11,6 +11,28 @@ import (
 	pdpv1 "github.com/permguard/sdk-go/internal/grpc/v1"
 )
 
+// BUG-0355: an empty nonce is no nonce on both transports. Neither puts it on the wire, so the plane
+// answers the same request over HTTP and gRPC, never refusing it on one and answering it unsigned
+// on the other.
+func TestAnEmptyNonceIsNoNonceOnBothTransports(t *testing.T) {
+	request := &EvaluateRequest{Zone: "z", Ledger: "l", RequestNonce: ""}
+	mapped, err := requestToProto(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	field := mapped.ProtoReflect().Descriptor().Fields().ByName("request_nonce")
+	if mapped.ProtoReflect().Has(field) {
+		t.Fatalf("gRPC sends an empty nonce: %v", mapped)
+	}
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "request_nonce") {
+		t.Fatalf("HTTP sends an empty nonce: %s", encoded)
+	}
+}
+
 // A request asks for a signed response with its nonce, and the answer's attestation and decision
 // evidence reach the caller over both transports (BUG-0274).
 func TestTheNonceTheAttestationAndTheEvidenceTravelOnBothTransports(t *testing.T) {
