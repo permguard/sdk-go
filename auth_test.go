@@ -98,7 +98,7 @@ func TestAnAccessKeyIsABearerTowardTLSAndRefusedTowardMutualTLS(t *testing.T) {
 	for name, plane := range testPlanes {
 		t.Run(name, func(t *testing.T) {
 			authority := newTestAuthority(t, ca)
-			credentials, err := CredentialsFromKeyFile(keyFile(t))
+			credentials, err := CredentialsFromSecretKeyFile(keyFile(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -126,7 +126,7 @@ func TestAnAccessKeyBindsAKeyWhenTheAuthorityPlaneRequiresOne(t *testing.T) {
 	ca := newTestCA(t)
 	authority := newTestAuthority(t, ca)
 	authority.regulated = true
-	credentials, err := CredentialsFromKeyFile(keyFile(t))
+	credentials, err := CredentialsFromSecretKeyFile(keyFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestATokenIsRenewedWhenAThirdOfItsLifetimeIsLeft(t *testing.T) {
 	ca := newTestCA(t)
 	authority := newTestAuthority(t, ca)
 	authority.lifetime = 3
-	credentials, err := CredentialsFromKeyFile(keyFile(t))
+	credentials, err := CredentialsFromSecretKeyFile(keyFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +275,7 @@ func TestAGivenTokenIsABearerOverTLSOnly(t *testing.T) {
 			t.Fatalf("%s: a token over the clear: %v", endpoint, err)
 		}
 	}
-	trust := WithTLSConfig(&tls.Config{RootCAs: ca.pool, MinVersion: tls.VersionTLS12})
+	trust := WithCAFile(ca.file)
 	endpoint, check := testHTTPPlane(t, ca, false, "")
 	client, err := NewClient(endpoint, trust, WithCredentials(credentials))
 	if err != nil {
@@ -314,8 +314,16 @@ func TestTheServerIsProvedToBeTheResourceWhenAsked(t *testing.T) {
 	permitted(t, clientOf(t, ca, authority, proved, credentials, WithExpectIdentifier()))
 	other, check := testHTTPPlane(t, ca, false, "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02")
 	_, err = clientOf(t, ca, authority, other, credentials, WithExpectIdentifier()).Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
-	if refusalCode(err) != CodeConnectFailed || !strings.Contains(err.Error(), "is not "+testResource) || len(check.calls()) != 0 {
+	var refusal *Refusal
+	if !errors.As(err, &refusal) || refusal.Class != ClassConflict || refusal.Code != CodeIdentityMismatch ||
+		!strings.Contains(err.Error(), "is not "+testResource) || len(check.calls()) != 0 {
 		t.Fatalf("another data plane: %v", err)
+	}
+	// Over gRPC too: the channel's own handshake refuses a server that names no such URI SAN.
+	unnamed, grpcCheck := testGRPCPlane(t, ca, false)
+	_, err = clientOf(t, ca, authority, unnamed, credentials, WithExpectIdentifier()).Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
+	if !errors.As(err, &refusal) || refusal.Class != ClassConflict || refusal.Code != CodeIdentityMismatch || len(grpcCheck.calls()) != 0 {
+		t.Fatalf("another data plane over gRPC: %v", err)
 	}
 	if _, err := NewClient(proved, WithExpectIdentifier()); refusalCode(err) != CodeUsage {
 		t.Fatalf("expect without a resource: %v", err)
@@ -325,7 +333,7 @@ func TestTheServerIsProvedToBeTheResourceWhenAsked(t *testing.T) {
 // A client that gets its tokens names the data plane they are for, and reaches its Platform Plane
 // over https; a resource of another kind is refused.
 func TestAClientThatGetsTokensNamesItsResourceAndItsPlatformPlane(t *testing.T) {
-	credentials, err := CredentialsFromKeyFile(keyFile(t))
+	credentials, err := CredentialsFromSecretKeyFile(keyFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,10 +346,6 @@ func TestAClientThatGetsTokensNamesItsResourceAndItsPlatformPlane(t *testing.T) 
 			WithCredentials(credentials), WithResource("permguard://acme.com/global/eu-west-1/control-plane/billing"),
 			WithPlatformEndpoint("https://platform.acme.com:11443"),
 		},
-		{
-			WithCredentials(credentials), WithResource(testResource), WithPlatformEndpoint("https://platform.acme.com:11443"),
-			WithTLSConfig(&tls.Config{InsecureSkipVerify: true}),
-		},
 	} {
 		if _, err := NewClient("https://dp-01.billing.acme.internal:7443", options...); refusalCode(err) != CodeUsage {
 			t.Errorf("refused: %v", err)
@@ -350,8 +354,10 @@ func TestAClientThatGetsTokensNamesItsResourceAndItsPlatformPlane(t *testing.T) 
 	if _, err := NewClient("https://dp-01.billing.acme.internal:7443", WithResource("permguard://acme.com/global/eu-west-1/data-plane/")); refusalCode(err) != CodeInvalidArgument {
 		t.Errorf("a prefix as the resource: %v", err)
 	}
-	if _, err := NewClient("https://dp-01.billing.acme.internal:7443", WithTLSConfig(&tls.Config{Certificates: []tls.Certificate{{}}})); err == nil {
-		t.Error("a client certificate beside the credential")
+	empty := filepath.Join(t.TempDir(), "empty.pem")
+	writeFile(t, empty, []byte("no certificate"), 0o644)
+	if _, err := NewClient("https://dp-01.billing.acme.internal:7443", WithCAFile(empty)); err == nil {
+		t.Error("a CA file without a certificate")
 	}
 }
 
@@ -402,7 +408,7 @@ func TestCredentialsFromTheEnvironment(t *testing.T) {
 	if err := os.Chmod(secret, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CredentialsFromKeyFile(secret); refusalCode(err) != CodeUsage || !strings.Contains(err.Error(), "chmod 600") {
+	if _, err := CredentialsFromSecretKeyFile(secret); refusalCode(err) != CodeUsage || !strings.Contains(err.Error(), "chmod 600") {
 		t.Fatalf("a key file others read: %v", err)
 	}
 	if err := os.Chmod(keyFile_, 0o640); err != nil {
@@ -413,7 +419,7 @@ func TestCredentialsFromTheEnvironment(t *testing.T) {
 	}
 	notAKey := filepath.Join(directory, "empty.key")
 	writeFile(t, notAKey, []byte("secret_key: nothing\n"), 0o600)
-	if _, err := CredentialsFromKeyFile(notAKey); refusalCode(err) != CodeUsage {
+	if _, err := CredentialsFromSecretKeyFile(notAKey); refusalCode(err) != CodeUsage {
 		t.Fatalf("a file without an access key: %v", err)
 	}
 }
@@ -532,12 +538,12 @@ func TestANewAuthorityPlaneIsNeverFollowed(t *testing.T) {
 func TestAResourceOfAnotherPartitionGetsNoToken(t *testing.T) {
 	ca := newTestCA(t)
 	authority := newTestAuthority(t, ca)
-	credentials, err := CredentialsFromKeyFile(keyFile(t))
+	credentials, err := CredentialsFromSecretKeyFile(keyFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	endpoint, check := testHTTPPlane(t, ca, false, "")
-	client, err := NewClient(endpoint, WithTLSConfig(&tls.Config{RootCAs: ca.pool, MinVersion: tls.VersionTLS12}),
+	client, err := NewClient(endpoint, WithCAFile(ca.file),
 		WithResource("permguard://acme.com/0198f2aa-0000-7000-8000-000000000010/eu-west-1/data-plane/billing-dp-01"),
 		WithCredentials(credentials), WithPlatformEndpoint(authority.server.URL))
 	if err != nil {

@@ -7,8 +7,6 @@ package permguard
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"os"
 	"testing"
@@ -22,7 +20,7 @@ import (
 // names, hold `evaluator` on the zone, toward every Data Plane.
 type e2eServer struct {
 	https, grpcs, resource string
-	trust                  *tls.Config
+	trust                  string
 }
 
 func e2eEnvironment(t *testing.T) e2eServer {
@@ -38,15 +36,7 @@ func e2eEnvironment(t *testing.T) e2eServer {
 		t.Fatal("E2E_HTTPS, E2E_GRPCS, E2E_RESOURCE, E2E_CA_FILE, PERMGUARD_PLATFORM_ENDPOINT and " +
 			"PERMGUARD_TLS_CERT_FILE name what scripts/e2e-server.sh started")
 	}
-	pem, err := os.ReadFile(authority)
-	if err != nil {
-		t.Fatal(err)
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(pem) {
-		t.Fatalf("%s holds no certificate", authority)
-	}
-	server.trust = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	server.trust = authority
 	return server
 }
 
@@ -73,7 +63,7 @@ func TestAgainstARealDataPlane(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			client, err := NewClient(endpoint, WithTLSConfig(server.trust), WithResource(server.resource),
+			client, err := NewClient(endpoint, WithCAFile(server.trust), WithResource(server.resource),
 				WithCredentials(credentials), WithExpectIdentifier())
 			if err != nil {
 				t.Fatal(err)
@@ -135,7 +125,7 @@ func TestAgainstARealDataPlane(t *testing.T) {
 
 	// Without a credential, the TLS listener refuses the decision; the mutual TLS listener refuses
 	// the connection, which shows no certificate.
-	anonymous, err := NewClient(server.https, WithTLSConfig(server.trust))
+	anonymous, err := NewClient(server.https, WithCAFile(server.trust))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,12 +139,12 @@ func TestAgainstARealDataPlane(t *testing.T) {
 	// An access key gets a bearer token toward the TLS listener; the mutual TLS listener asks for a
 	// certificate it does not have, and is refused before anything is sent.
 	if keyFile := os.Getenv("E2E_SECRET_KEY_FILE"); keyFile != "" {
-		accessKey, err := CredentialsFromKeyFile(keyFile)
+		accessKey, err := CredentialsFromSecretKeyFile(keyFile)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for endpoint, refused := range map[string]bool{server.https: false, server.grpcs: true} {
-			client, err := NewClient(endpoint, WithTLSConfig(server.trust), WithResource(server.resource),
+			client, err := NewClient(endpoint, WithCAFile(server.trust), WithResource(server.resource),
 				WithCredentials(accessKey))
 			if err != nil {
 				t.Fatal(err)
@@ -175,13 +165,13 @@ func TestAgainstARealDataPlane(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := NewClient(server.https, WithTLSConfig(server.trust),
+	other, err := NewClient(server.https, WithCAFile(server.trust),
 		WithResource("permguard://localhost/global/local/data-plane/other"), WithCredentials(credentials), WithExpectIdentifier())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer other.Close()
-	if _, err := other.Evaluate(context.Background(), ask("alice")); !errors.As(err, &refusal) || refusal.Code != CodeConnectFailed {
+	if _, err := other.Evaluate(context.Background(), ask("alice")); !errors.As(err, &refusal) || refusal.Code != CodeIdentityMismatch {
 		t.Fatalf("another data plane's identifier: %v", err)
 	}
 }

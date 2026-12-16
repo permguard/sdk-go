@@ -349,7 +349,8 @@ func TestTheSDKsCodesAreTheRegistrys(t *testing.T) {
 		held[entry.Code] = true
 	}
 	for _, code := range []string{
-		CodeUsage, CodeTimeout, CodeConnectFailed, CodeTLSClientCertificateRequired, CodeDecodeFailed, CodeHTTPStatus,
+		CodeUsage, CodeTimeout, CodeConnectFailed, CodeTLSClientCertificateRequired, CodeIdentityMismatch, CodeDecodeFailed,
+		CodeHTTPStatus,
 		CodeUnauthenticated, CodeForbidden, CodeInvalidArgument, CodeInvalidSelector, CodeUseDPoPNonce,
 		CodeInvalidDPoPProof, CodeInvalidTarget, CodeTenantForbidden, CodeTenantFenced, CodeLedgerExpired,
 		CodePayloadMalformed, CodeValueUnrepresentable,

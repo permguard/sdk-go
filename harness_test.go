@@ -56,6 +56,8 @@ type testCA struct {
 	certificate *x509.Certificate
 	key         *ecdsa.PrivateKey
 	pool        *x509.CertPool
+	// file holds the CA's certificate, PEM, as WithCAFile reads it.
+	file string
 }
 
 func newTestCA(t *testing.T) *testCA {
@@ -76,7 +78,9 @@ func newTestCA(t *testing.T) *testCA {
 	certificate, _ := x509.ParseCertificate(der)
 	pool := x509.NewCertPool()
 	pool.AddCert(certificate)
-	return &testCA{certificate: certificate, key: key, pool: pool}
+	file := filepath.Join(t.TempDir(), "ca.pem")
+	writeFile(t, file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644)
+	return &testCA{certificate: certificate, key: key, pool: pool, file: file}
 }
 
 // issue signs a certificate for `public`, naming `uri` when given, `localhost` and 127.0.0.1.
@@ -532,7 +536,7 @@ func keyFile(t *testing.T) string {
 func clientOf(t *testing.T, ca *testCA, authority *testAuthority, endpoint string, credentials *Credentials, more ...Option) *Client {
 	t.Helper()
 	options := append([]Option{
-		WithTLSConfig(&tls.Config{RootCAs: ca.pool, MinVersion: tls.VersionTLS12}),
+		WithCAFile(ca.file),
 		WithResource(testResource), WithCredentials(credentials), WithPlatformEndpoint(authority.server.URL),
 	}, more...)
 	client, err := NewClient(endpoint, options...)

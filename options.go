@@ -5,7 +5,10 @@ package permguard
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"fmt"
+	"os"
 	"time"
 )
 
@@ -39,23 +42,20 @@ func WithTimeout(timeout time.Duration) Option {
 	}
 }
 
-// WithTLSConfig sets how servers are trusted, over https:// and grpcs://: the data plane, the
-// Platform Plane and the Authority Plane, each by its DNS name. It names no client certificate:
-// what the client shows is its credential's (WithCredentials).
-func WithTLSConfig(config *tls.Config) Option {
+// WithCAFile names a PEM file of the authorities every server's certificate is checked against,
+// over https:// and grpcs://: the data plane, the Platform Plane and the Authority Plane, each by
+// its DNS name. The file is read when the client is built; without it, the system's authorities.
+func WithCAFile(path string) Option {
 	return func(options *clientOptions) error {
-		if config == nil {
-			return errors.New("TLS config cannot be nil")
+		pem, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read the CA file: %w", err)
 		}
-		if len(config.Certificates) > 0 || config.GetClientCertificate != nil {
-			return errors.New("the TLS config names no client certificate: a client shows its credential's, " +
-				"given with WithCredentials")
+		authorities := x509.NewCertPool()
+		if !authorities.AppendCertsFromPEM(pem) {
+			return fmt.Errorf("the CA file %s holds no PEM certificate", path)
 		}
-		if config.VerifyConnection != nil {
-			return errors.New("the TLS config sets no VerifyConnection: the client checks the server, " +
-				"and WithExpectIdentifier proves its identifier")
-		}
-		options.tlsConfig = config.Clone()
+		options.tlsConfig = &tls.Config{RootCAs: authorities, MinVersion: tls.VersionTLS12}
 		return nil
 	}
 }

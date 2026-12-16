@@ -95,9 +95,9 @@ func CredentialsFromEnv() (*Credentials, error) {
 	}
 	switch {
 	case keyFile != "":
-		return CredentialsFromKeyFile(keyFile)
+		return CredentialsFromSecretKeyFile(keyFile)
 	case socket != "":
-		return CredentialsFromWorkloadAPI(socket, "")
+		return CredentialsFromSPIFFE(socket, "")
 	default:
 		return CredentialsFromFiles(certFile, certKey)
 	}
@@ -118,10 +118,10 @@ func CredentialsFromFiles(certFile, keyFile string) (*Credentials, error) {
 	return &Credentials{attestation: source}, nil
 }
 
-// CredentialsFromKeyFile is the access key in the file `permguard authority keys create` wrote,
-// its `access_key:` and `secret_key:` lines. It is read again for every token, so a key replaced
-// in the file is the one the next token is asked with.
-func CredentialsFromKeyFile(path string) (*Credentials, error) {
+// CredentialsFromSecretKeyFile is the access key in the file `permguard authority keys create`
+// wrote, its `access_key:` and `secret_key:` lines. It is read again for every token, so a key
+// replaced in the file is the one the next token is asked with.
+func CredentialsFromSecretKeyFile(path string) (*Credentials, error) {
 	if path == "" {
 		return nil, usage("an access key names its key file: " + EnvSecretKeyFile)
 	}
@@ -131,10 +131,10 @@ func CredentialsFromKeyFile(path string) (*Credentials, error) {
 	return &Credentials{keyFile: path}, nil
 }
 
-// CredentialsFromWorkloadAPI is the X.509-SVID the SPIFFE Workload API at `socket` gives
+// CredentialsFromSPIFFE is the X.509-SVID the SPIFFE Workload API at `socket` gives
 // (`unix:///path` or `tcp://address:port`): the one of `spiffeID`, or the only one when
 // `spiffeID` is empty. It is read again as SPIRE rotates it.
-func CredentialsFromWorkloadAPI(socket, spiffeID string) (*Credentials, error) {
+func CredentialsFromSPIFFE(socket, spiffeID string) (*Credentials, error) {
 	api, err := newWorkloadAPI(socket, spiffeID)
 	if err != nil {
 		return nil, err

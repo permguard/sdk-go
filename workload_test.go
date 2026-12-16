@@ -80,7 +80,7 @@ func TestAnSVIDOfTheWorkloadAPIIsTheClientsAttestation(t *testing.T) {
 	ca := newTestCA(t)
 	const checkout, other = "spiffe://acme.com/ns/checkout/sa/checkout", "spiffe://acme.com/ns/checkout/sa/other"
 	one := testWorkloadAPI(t, map[string][2][]byte{checkout: testSVID(t, ca, checkout)})
-	credentials, err := CredentialsFromWorkloadAPI(one, "")
+	credentials, err := CredentialsFromSPIFFE(one, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,20 +97,20 @@ func TestAnSVIDOfTheWorkloadAPIIsTheClientsAttestation(t *testing.T) {
 	}
 
 	two := testWorkloadAPI(t, map[string][2][]byte{checkout: testSVID(t, ca, checkout), other: testSVID(t, ca, other)})
-	credentials, _ = CredentialsFromWorkloadAPI(two, "")
+	credentials, _ = CredentialsFromSPIFFE(two, "")
 	if _, err := credentials.attestation.current(); refusalCode(err) != CodeUsage || !strings.Contains(err.Error(), "2 SVIDs") {
 		t.Fatalf("two SVIDs, none named: %v", err)
 	}
-	credentials, _ = CredentialsFromWorkloadAPI(two, other)
+	credentials, _ = CredentialsFromSPIFFE(two, other)
 	if attested, err := credentials.attestation.current(); err != nil || attested.identifier != other {
 		t.Fatalf("the SVID named: %v", err)
 	}
 	for _, socket := range []string{"/run/spire/agent.sock", "unix://relative/agent.sock", "tcp://spire.acme.com:8081", "http://127.0.0.1:8081"} {
-		if _, err := CredentialsFromWorkloadAPI(socket, ""); refusalCode(err) != CodeUsage {
+		if _, err := CredentialsFromSPIFFE(socket, ""); refusalCode(err) != CodeUsage {
 			t.Errorf("%s: %v", socket, err)
 		}
 	}
-	if _, err := CredentialsFromWorkloadAPI(one, "checkout"); refusalCode(err) != CodeUsage {
+	if _, err := CredentialsFromSPIFFE(one, "checkout"); refusalCode(err) != CodeUsage {
 		t.Errorf("an SVID named without its SPIFFE ID: %v", err)
 	}
 }

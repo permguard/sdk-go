@@ -274,6 +274,13 @@ func (s *showingTLS) ClientHandshake(ctx context.Context, authority string, raw 
 	secured := tls.Client(raw, s.transport.tls.handshakeConfig(host, s.shown, &asked, []string{"h2"}))
 	if err := secured.HandshakeContext(ctx); err != nil {
 		_ = raw.Close()
+		// gRPC reports a failed handshake only as an unavailable connection: the client's own
+		// refusal, such as another identity than the one expected, is kept to answer with.
+		var refusal *Refusal
+		if errors.As(err, &refusal) {
+			s.transport.refusedHandshake.Store(refusal)
+			return nil, nil, refusal
+		}
 		return nil, nil, err
 	}
 	if auth := s.transport.auth; asked.Load() && s.shown == nil && auth != nil {

@@ -25,6 +25,11 @@ func clientFailure(ctx context.Context, plane string, err error) error {
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return ctx.Err()
 	}
+	// The client's own refusal of what the server showed, such as another identity.
+	var refusal *Refusal
+	if errors.As(err, &refusal) {
+		return refusal
+	}
 	var timeout interface{ Timeout() bool }
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) ||
 		(errors.As(err, &timeout) && timeout.Timeout()) {

@@ -33,6 +33,9 @@ const (
 	// CodeTLSClientCertificateRequired is a listener that asks for a client certificate, reached
 	// with an access key or a token, which have none.
 	CodeTLSClientCertificateRequired = "tls_client_certificate_required"
+	// CodeIdentityMismatch is a server reached that is not the Plane the client named: its
+	// certificate does not name the resource as its URI SAN (WithExpectIdentifier).
+	CodeIdentityMismatch = "identity_mismatch"
 	// CodeDecodeFailed is an answer that does not read as what was asked.
 	CodeDecodeFailed = "decode_failed"
 	// CodeHTTPStatus is an HTTP answer that carried no code of its own.

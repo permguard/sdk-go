@@ -147,7 +147,7 @@ func (w *workloadAPI) choose(svids []svid) (svid, error) {
 		return svids[0], nil
 	default:
 		return svid{}, fmt.Errorf("the Workload API at %s gives %d SVIDs: name the one to take "+
-			"(CredentialsFromWorkloadAPI)", w.socket, len(svids))
+			"(CredentialsFromSPIFFE)", w.socket, len(svids))
 	}
 }
 

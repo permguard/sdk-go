@@ -3,8 +3,11 @@
 
 .DEFAULT_GOAL := build
 
+# The golangci-lint the repository is checked with, built by the Go that builds the SDK, so it
+# reads that Go's export data (v1.64.8 cannot read Go 1.27's).
+GOLANGCI_LINT := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+
 brew:
-	brew install golangci-lint
 	brew install staticcheck
 	brew install gofumpt
 	brew install protobuf
@@ -42,13 +45,13 @@ lint:
 	go vet ./...
 	gofmt -s -w .
 	gofumpt -l -w .
-	golangci-lint run --disable-all --enable staticcheck
+	$(GOLANGCI_LINT) run --default=none --enable staticcheck ./...
 
 lint-fix:
 	gofmt -s -w .
 	go vet ./...
 	gofumpt -l -w .
-	golangci-lint run ./... --fix
+	$(GOLANGCI_LINT) run ./... --fix
 
 test:
 	go test ./...

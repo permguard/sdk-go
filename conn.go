@@ -49,15 +49,10 @@ type tlsBase struct {
 	expect string
 }
 
-// byDNSName is the base that proves a server of the partition by its DNS name: the Platform Plane
-// and the Authority Plane, whose name is their address's, never one stated for the data plane.
+// byDNSName is the base that proves a server of the partition by its DNS name alone: the Platform
+// Plane and the Authority Plane, never by the identifier expected of the data plane.
 func (b tlsBase) byDNSName() tlsBase {
-	proved := tlsBase{config: b.config}
-	if b.config != nil && b.config.ServerName != "" {
-		proved.config = b.config.Clone()
-		proved.config.ServerName = ""
-	}
-	return proved
+	return tlsBase{config: b.config}
 }
 
 // handshakeConfig is the configuration of one handshake toward `serverName`, showing `shown` when
@@ -90,10 +85,15 @@ func (b tlsBase) handshakeConfig(serverName string, shown *attestation, asked *a
 	return config
 }
 
-// provesIdentifier refuses a server whose certificate does not name `expect` as its one URI SAN.
+// provesIdentifier refuses a server whose certificate does not name `expect` as its one URI SAN:
+// a server reached that is not the Plane named, `identity_mismatch`.
 func provesIdentifier(chain []*x509.Certificate, expect string) error {
 	if len(chain) == 0 || len(chain[0].URIs) != 1 || chain[0].URIs[0].String() != expect {
-		return fmt.Errorf("the server is not %s: its certificate names no such URI SAN", expect)
+		return &Refusal{
+			Class:   ClassConflict,
+			Code:    CodeIdentityMismatch,
+			Message: fmt.Sprintf("the server is not %s: its certificate names no such URI SAN", expect),
+		}
 	}
 	return nil
 }

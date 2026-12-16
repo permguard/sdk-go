@@ -110,10 +110,6 @@ func authorizerOf(options clientOptions, secure bool, base tlsBase) (authorizer,
 	if !secure {
 		return nil, usage("a credential is presented only over TLS: the endpoint is https:// or grpcs://")
 	}
-	if options.tlsConfig != nil && options.tlsConfig.InsecureSkipVerify {
-		return nil, usage("a credential is presented only over verified TLS: InsecureSkipVerify would hand it " +
-			"to whoever answered; trust the server's authority instead")
-	}
 	if !credentials.obtains() {
 		return givenToken{token: credentials.token}, nil
 	}
