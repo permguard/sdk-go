@@ -49,6 +49,17 @@ type tlsBase struct {
 	expect string
 }
 
+// byDNSName is the base that proves a server of the partition by its DNS name: the Platform Plane
+// and the Authority Plane, whose name is their address's, never one stated for the data plane.
+func (b tlsBase) byDNSName() tlsBase {
+	proved := tlsBase{config: b.config}
+	if b.config != nil && b.config.ServerName != "" {
+		proved.config = b.config.Clone()
+		proved.config.ServerName = ""
+	}
+	return proved
+}
+
 // handshakeConfig is the configuration of one handshake toward `serverName`, showing `shown` when
 // the server asks for a certificate, recording in `asked` whether it did.
 func (b tlsBase) handshakeConfig(serverName string, shown *attestation, asked *atomic.Bool, protocols []string) *tls.Config {

@@ -494,6 +494,14 @@ func testGRPCPlane(t *testing.T, ca *testCA, mutual bool) (string, *planeCheck) 
 	return "grpcs://" + address, check
 }
 
+// testPlanes are a Data Plane over each transport.
+var testPlanes = map[string]func(*testing.T, *testCA, bool) (string, *planeCheck){
+	"HTTP": func(t *testing.T, ca *testCA, mutual bool) (string, *planeCheck) {
+		return testHTTPPlane(t, ca, mutual, "")
+	},
+	"gRPC": testGRPCPlane,
+}
+
 type permittingPDP struct{}
 
 func (permittingPDP) Evaluate(context.Context, *pdpv1.EvaluateRequest) (*pdpv1.EvaluateResponse, error) {

@@ -83,10 +83,7 @@ type tokenSource struct {
 }
 
 func newTokenSource(credentials *Credentials, platform *platformSource, tls tlsBase) *tokenSource {
-	// The Authority Plane is proved by its DNS name: the identifier a Data Plane must prove is never
-	// asked of it.
-	tls.expect = ""
-	return &tokenSource{credentials: credentials, platform: platform, tls: tls, held: map[heldKey]issued{}}
+	return &tokenSource{credentials: credentials, platform: platform, tls: tls.byDNSName(), held: map[heldKey]issued{}}
 }
 
 // profileFor is the profile a token toward `on` takes with this source's credential.

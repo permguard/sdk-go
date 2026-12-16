@@ -92,7 +92,7 @@ func TestGRPCTransportServesNativePDPContract(t *testing.T) {
 	}()
 	defer server.Stop()
 
-	client, err := NewClient("grpc://"+listener.Addr().String())
+	client, err := NewClient("grpc://" + listener.Addr().String())
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}

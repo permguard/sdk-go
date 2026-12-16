@@ -35,10 +35,7 @@ func refusalCode(err error) string {
 // again on the same connection. The token is held while it serves: two calls, one token.
 func TestAnAttestationTokenTowardATLSListenerIsBoundToItsKeyWithDPoP(t *testing.T) {
 	ca := newTestCA(t)
-	for name, plane := range map[string]func(*testing.T, *testCA, bool) (string, *planeCheck){
-		"HTTP": func(t *testing.T, ca *testCA, mutual bool) (string, *planeCheck) { return testHTTPPlane(t, ca, mutual, "") },
-		"gRPC": testGRPCPlane,
-	} {
+	for name, plane := range testPlanes {
 		t.Run(name, func(t *testing.T) {
 			authority := newTestAuthority(t, ca)
 			endpoint, check := plane(t, ca, false)
@@ -73,10 +70,7 @@ func TestAnAttestationTokenTowardATLSListenerIsBoundToItsKeyWithDPoP(t *testing.
 // bound to the certificate, `cnf.x5t#S256`, and sent as a bearer beside it, without a proof.
 func TestAnAttestationTokenTowardAMutualTLSListenerIsBoundToItsCertificate(t *testing.T) {
 	ca := newTestCA(t)
-	for name, plane := range map[string]func(*testing.T, *testCA, bool) (string, *planeCheck){
-		"HTTP": func(t *testing.T, ca *testCA, mutual bool) (string, *planeCheck) { return testHTTPPlane(t, ca, mutual, "") },
-		"gRPC": testGRPCPlane,
-	} {
+	for name, plane := range testPlanes {
 		t.Run(name, func(t *testing.T) {
 			authority := newTestAuthority(t, ca)
 			endpoint, check := plane(t, ca, true)
@@ -101,10 +95,7 @@ func TestAnAttestationTokenTowardAMutualTLSListenerIsBoundToItsCertificate(t *te
 // to do.
 func TestAnAccessKeyIsABearerTowardTLSAndRefusedTowardMutualTLS(t *testing.T) {
 	ca := newTestCA(t)
-	for name, plane := range map[string]func(*testing.T, *testCA, bool) (string, *planeCheck){
-		"HTTP": func(t *testing.T, ca *testCA, mutual bool) (string, *planeCheck) { return testHTTPPlane(t, ca, mutual, "") },
-		"gRPC": testGRPCPlane,
-	} {
+	for name, plane := range testPlanes {
 		t.Run(name, func(t *testing.T) {
 			authority := newTestAuthority(t, ca)
 			credentials, err := CredentialsFromKeyFile(keyFile(t))
@@ -205,10 +196,7 @@ func TestSec017ATokenThatIsNotTheOneAskedIsNeverSent(t *testing.T) {
 // rotate together.
 func TestSec020ACertificateItsTokenAndItsConnectionRotateTogether(t *testing.T) {
 	ca := newTestCA(t)
-	for name, plane := range map[string]func(*testing.T, *testCA, bool) (string, *planeCheck){
-		"HTTP": func(t *testing.T, ca *testCA, mutual bool) (string, *planeCheck) { return testHTTPPlane(t, ca, mutual, "") },
-		"gRPC": testGRPCPlane,
-	} {
+	for name, plane := range testPlanes {
 		t.Run(name, func(t *testing.T) {
 			authority := newTestAuthority(t, ca)
 			endpoint, check := plane(t, ca, true)

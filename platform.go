@@ -64,9 +64,7 @@ func newPlatformSource(endpoint string, tls tlsBase) (*platformSource, error) {
 		return nil, usage(fmt.Sprintf("the Platform Plane is reached at an https address without a path, not `%s` (%s)",
 			endpoint, EnvPlatformEndpoint))
 	}
-	// The Platform Plane is proved by its DNS name.
-	tls.expect = ""
-	return &platformSource{endpoint: parsed, tls: tls}, nil
+	return &platformSource{endpoint: parsed, tls: tls.byDNSName()}, nil
 }
 
 // heldIssuer is the issuer of the document held, empty before the first.
