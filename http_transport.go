@@ -82,13 +82,15 @@ func (transport *httpTransport) call(
 	credential bool,
 	target any,
 ) error {
+	// The connection shows the attestation whatever the call, so a listener with mutual TLS
+	// answers the discovery document too; only an operation's call carries a token.
+	conn, err := transport.take(ctx, transport.auth)
+	if err != nil {
+		return err
+	}
 	auth := transport.auth
 	if !credential {
 		auth = nil
-	}
-	conn, err := transport.take(ctx, auth)
-	if err != nil {
-		return err
 	}
 	request, err := newRequest(method, transport.base+path, "application/json", body)
 	if err != nil {
@@ -112,9 +114,9 @@ func (transport *httpTransport) call(
 		}
 		request.Body, request.ContentLength = nopBody(body), int64(len(body))
 		response, payload, err = conn.roundTrip(ctx, request)
-		if err != nil && conn.reused && attempt == 0 && closedIdle(err) && ctx.Err() == nil {
-			// A kept connection its listener closed while it was idle: the request never reached
-			// it, and goes on a new connection, whose handshake tells its listener again.
+		if err != nil && conn.reused && attempt == 0 && conn.answered == 0 && closedIdle(err) && ctx.Err() == nil {
+			// A kept connection its listener closed while it was idle: nothing came back, and the
+			// request goes once on a new connection, whose handshake tells its listener again.
 			conn.close()
 			if conn, err = transport.take(ctx, auth); err != nil {
 				return err
@@ -135,7 +137,7 @@ func (transport *httpTransport) call(
 	transport.put(conn)
 
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		if response.StatusCode == http.StatusUnauthorized && auth != nil {
+		if _, nonce := asksNonce(response, payload); response.StatusCode == http.StatusUnauthorized && auth != nil && !nonce {
 			auth.refused()
 		}
 		return refusalFromHTTP(response.StatusCode, payload)
@@ -157,18 +159,26 @@ func (transport *httpTransport) take(ctx context.Context, auth authorizer) (*wir
 			return nil, err
 		}
 	}
+	var stale []*wireConn
 	transport.mu.Lock()
-	for len(transport.idle) > 0 {
+	var kept *wireConn
+	for len(transport.idle) > 0 && kept == nil {
 		conn := transport.idle[len(transport.idle)-1]
 		transport.idle = transport.idle[:len(transport.idle)-1]
 		if conn.shown == shown {
-			transport.mu.Unlock()
-			conn.reused = true
-			return conn, nil
+			kept = conn
+		} else {
+			stale = append(stale, conn)
 		}
-		conn.close()
 	}
 	transport.mu.Unlock()
+	for _, conn := range stale {
+		conn.close()
+	}
+	if kept != nil {
+		kept.reused = true
+		return kept, nil
+	}
 	conn, err := dialWire(ctx, transport.endpoint, transport.tls, shown)
 	if err != nil {
 		return nil, clientFailure(ctx, dataPlaneNamed, err)
@@ -176,27 +186,30 @@ func (transport *httpTransport) take(ctx context.Context, auth authorizer) (*wir
 	return conn, nil
 }
 
-// closedIdle says whether a request failed because its kept connection was closed by its peer
-// before any answer: a write refused, or the end of the stream where the answer was to begin.
+// closedIdle says whether a request failed because its kept connection was closed by its peer: a
+// write refused, or the end of the stream where the answer was to begin.
 func closedIdle(err error) bool {
-	return errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
 }
 
 // put keeps a connection that can carry another request, or closes it.
 func (transport *httpTransport) put(conn *wireConn) {
 	transport.mu.Lock()
-	defer transport.mu.Unlock()
-	if conn.broken || transport.closed || len(transport.idle) >= maxIdleConnections {
-		conn.close()
-		return
+	keep := !conn.broken && !transport.closed && len(transport.idle) < maxIdleConnections
+	if keep {
+		transport.idle = append(transport.idle, conn)
 	}
-	transport.idle = append(transport.idle, conn)
+	transport.mu.Unlock()
+	if !keep {
+		conn.close()
+	}
 }
 
 func refusalFromHTTP(status int, payload []byte) error {
 	refusal := &Refusal{HTTPStatus: status}
 	if err := json.Unmarshal(payload, refusal); err != nil || refusal.Message == "" {
-		refusal.Message = strings.TrimSpace(string(payload))
+		refusal.Message = printable(strings.TrimSpace(string(payload)), 1024)
 		if refusal.Message == "" {
 			refusal.Message = http.StatusText(status)
 		}

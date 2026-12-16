@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -33,6 +34,10 @@ import (
 // another destination, on a listener of another profile, or beside a certificate it does not name.
 
 const tokenPath = "/authority/v1/token"
+
+// maxTokenLifetime bounds the `expires_in` a token answer may give, in seconds: a day, far above
+// any token's life (an hour at most for a person, ten minutes for a workload).
+const maxTokenLifetime = 24 * 60 * 60
 
 // profile is a token's profile: exactly one, never combined.
 type profile int
@@ -78,12 +83,16 @@ type tokenSource struct {
 	held map[heldKey]issued
 	// bound is the key an access key's tokens are bound to once the Authority Plane required one.
 	bound *proofKey
-	// obtaining serializes the asks, so concurrent calls wait for one token rather than ask many.
-	obtaining sync.Mutex
+	// obtaining serializes the asks, so concurrent calls wait for one token rather than ask many;
+	// a call waits for it only until its own context ends.
+	obtaining chan struct{}
 }
 
 func newTokenSource(credentials *Credentials, platform *platformSource, tls tlsBase) *tokenSource {
-	return &tokenSource{credentials: credentials, platform: platform, tls: tls.byDNSName(), held: map[heldKey]issued{}}
+	return &tokenSource{
+		credentials: credentials, platform: platform, tls: tls.byDNSName(),
+		held: map[heldKey]issued{}, obtaining: make(chan struct{}, 1),
+	}
 }
 
 // profileFor is the profile a token toward `on` takes with this source's credential.
@@ -136,14 +145,17 @@ func (s *tokenSource) token(ctx context.Context, resource string, on listener, a
 	if held, ok := s.serving(resource, asked, shown); ok {
 		return held, nil
 	}
-	s.obtaining.Lock()
-	defer s.obtaining.Unlock()
+	select {
+	case s.obtaining <- struct{}{}:
+		defer func() { <-s.obtaining }()
+	case <-ctx.Done():
+		return issued{}, clientFailure(ctx, authorityPlaneNamed, ctx.Err())
+	}
 	if held, ok := s.serving(resource, asked, shown); ok {
 		return held, nil
 	}
-	now := time.Now()
 	var obtained issued
-	if shown != nil && !now.Before(shown.notAfter) {
+	if shown != nil && !time.Now().Before(shown.notAfter) {
 		err = usage(fmt.Sprintf("the attestation of %s expired at %s: no new token is asked with it; renew the certificate",
 			shown.identifier, shown.notAfter.UTC().Format(time.RFC3339)))
 	} else {
@@ -158,13 +170,23 @@ func (s *tokenSource) token(ctx context.Context, resource string, on listener, a
 		}
 	}
 	key := s.keyOf(resource, asked, shown)
+	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil {
-		if held, ok := s.held[key]; ok && held.valid(now) {
+		// While the Authority Plane cannot be reached, the token held serves until it ends; a
+		// credential it refused is refused now.
+		var refusal *Refusal
+		if held, ok := s.held[key]; ok && held.valid(now) && errors.As(err, &refusal) && refusal.Class == ClassUnavailable {
 			return held, nil
 		}
+		delete(s.held, key)
 		return issued{}, err
+	}
+	for kept, held := range s.held {
+		if !held.valid(now) {
+			delete(s.held, kept)
+		}
 	}
 	s.held[key] = obtained
 	return obtained, nil
@@ -231,6 +253,12 @@ func (s *tokenSource) obtain(ctx context.Context, resource string, asked profile
 	if err != nil {
 		return issued{}, err
 	}
+	// A token is asked only toward a data plane of the partition the Platform Plane serves.
+	if named, err := ParseIdentifier(resource); err != nil || named.Org() != authority.identifier.Org() ||
+		named.Partition() != authority.identifier.Partition() {
+		return issued{}, usage(fmt.Sprintf("the resource %s is not of the partition of the Platform Plane at %s, %s/%s",
+			resource, s.platform.endpoint, authority.identifier.Org(), authority.identifier.Partition()))
+	}
 	endpoint, err := url.Parse(authority.url)
 	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" {
 		return issued{}, usage(fmt.Sprintf("the Authority Plane's address `%s` is no https address", authority.url))
@@ -282,9 +310,12 @@ func (s *tokenSource) obtain(ctx context.Context, resource string, asked profile
 		return issued{}, tokenRefusal(response.StatusCode, payload, resource)
 	}
 	var answer tokenAnswer
-	if err := json.Unmarshal(payload, &answer); err != nil || answer.AccessToken == "" || answer.ExpiresIn <= 0 {
-		return issued{}, &Refusal{Class: ClassUnavailable, Code: CodeDecodeFailed,
-			Message: "the Authority Plane answered something that is not a token answer"}
+	if err := json.Unmarshal(payload, &answer); err != nil || answer.AccessToken == "" || answer.ExpiresIn <= 0 ||
+		answer.ExpiresIn > maxTokenLifetime {
+		return issued{}, &Refusal{
+			Class: ClassUnavailable, Code: CodeDecodeFailed,
+			Message: "the Authority Plane answered something that is not a token answer",
+		}
 	}
 	if err := s.check(answer, asked, shown, resource, authority.issuer); err != nil {
 		return issued{}, err
@@ -307,7 +338,8 @@ func (s *tokenSource) check(answer tokenAnswer, asked profile, shown *attestatio
 		return refused("the token is not one printable word")
 	}
 	header, claims, ok := jwtParts(answer.AccessToken)
-	if !ok || header["typ"] != "at+jwt" {
+	typ, _ := header["typ"].(string)
+	if !ok || !strings.EqualFold(strings.TrimPrefix(strings.ToLower(typ), "application/"), "at+jwt") {
 		return refused("the token endpoint issued something other than an access token")
 	}
 	expectedType := "Bearer"

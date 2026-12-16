@@ -48,9 +48,24 @@ type grpcTransport struct {
 	channel *grpc.ClientConn
 	shown   *attestation
 	closed  bool
-	// refusedHandshake is why the client refused a connection's handshake, which gRPC reports
-	// only as a connection that failed.
+	// retired are the channels of attestations replaced, closed once their calls had their time.
+	retired []*grpc.ClientConn
+	// refusedHandshake is why the client refused the last connection's handshake, which gRPC
+	// reports only as a connection that failed; none once a handshake succeeds.
 	refusedHandshake atomic.Pointer[Refusal]
+}
+
+// retire closes a channel of an attestation replaced.
+func (transport *grpcTransport) retire(channel *grpc.ClientConn) {
+	transport.mu.Lock()
+	for index, held := range transport.retired {
+		if held == channel {
+			transport.retired = append(transport.retired[:index], transport.retired[index+1:]...)
+			break
+		}
+	}
+	transport.mu.Unlock()
+	_ = channel.Close()
 }
 
 func newGRPCTransport(endpoint *url.URL, base tlsBase, auth authorizer, timeout time.Duration) (*grpcTransport, error) {
@@ -112,8 +127,10 @@ func (transport *grpcTransport) client() (pdpv1.PolicyDecisionPointClient, error
 		if err != nil {
 			return nil, err
 		}
+		// The calls on the channel of the attestation replaced have their time, then it closes.
 		old := transport.channel
-		time.AfterFunc(transport.timeout, func() { _ = old.Close() })
+		transport.retired = append(transport.retired, old)
+		time.AfterFunc(transport.timeout, func() { transport.retire(old) })
 		transport.channel, transport.shown = channel, shown
 	}
 	return pdpv1.NewPolicyDecisionPointClient(transport.channel), nil
@@ -184,8 +201,8 @@ func (transport *grpcTransport) intercept(
 		state := &callState{}
 		var reached peer.Peer
 		var header, trailer metadata.MD
-		err := invoker(context.WithValue(ctx, callStateKey{}, state), method, request, reply, channel,
-			append(options, grpc.Peer(&reached), grpc.Header(&header), grpc.Trailer(&trailer))...)
+		call := append(append([]grpc.CallOption(nil), options...), grpc.Peer(&reached), grpc.Header(&header), grpc.Trailer(&trailer))
+		err := invoker(context.WithValue(ctx, callStateKey{}, state), method, request, reply, channel, call...)
 		if state.refusal != nil {
 			return state.refusal
 		}
@@ -268,6 +285,7 @@ func (s *showingTLS) ClientHandshake(ctx context.Context, authority string, raw 
 			return nil, nil, refusal
 		}
 	}
+	s.transport.refusedHandshake.Store(nil)
 	info := &connInfo{
 		TLSInfo: credentials.TLSInfo{
 			State:          secured.ConnectionState(),
@@ -287,7 +305,7 @@ func (s *showingTLS) ServerHandshake(net.Conn) (net.Conn, credentials.AuthInfo, 
 }
 
 func (s *showingTLS) Info() credentials.ProtocolInfo {
-	return credentials.ProtocolInfo{SecurityProtocol: "tls", SecurityVersion: "1.2"}
+	return credentials.ProtocolInfo{SecurityProtocol: "tls"}
 }
 
 func (s *showingTLS) Clone() credentials.TransportCredentials {
@@ -371,7 +389,7 @@ func refusalFromGRPC(ctx context.Context, err error, header, trailer metadata.MD
 		case codes.Unavailable:
 			return &Refusal{
 				Class:    ClassUnavailable,
-				Code:     CodeUnreachable,
+				Code:     CodeConnectFailed,
 				Message:  "the data plane could not be reached: " + held.Message(),
 				GRPCCode: held.Code(),
 			}
@@ -418,5 +436,9 @@ func (transport *grpcTransport) close() error {
 		return nil
 	}
 	transport.closed = true
+	for _, channel := range transport.retired {
+		_ = channel.Close()
+	}
+	transport.retired = nil
 	return transport.channel.Close()
 }

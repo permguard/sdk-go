@@ -119,10 +119,14 @@ func TestIdentifierVectorsAreReadAsTheServerReadsThem(t *testing.T) {
 			t.Errorf("%q: %v", vector.Text, err)
 			continue
 		}
-		got := []string{identifier.Org(), identifier.Partition(), identifier.Region(), string(identifier.Kind()),
-			identifier.Tenant(), identifier.Principal(), identifier.Name(), identifier.String()}
-		want := []string{vector.Org, vector.Partition, vector.Region, vector.Kind,
-			orEmpty(vector.Tenant), orEmpty(vector.Principal), orEmpty(vector.Name), vector.Text}
+		got := []string{
+			identifier.Org(), identifier.Partition(), identifier.Region(), string(identifier.Kind()),
+			identifier.Tenant(), identifier.Principal(), identifier.Name(), identifier.String(),
+		}
+		want := []string{
+			vector.Org, vector.Partition, vector.Region, vector.Kind,
+			orEmpty(vector.Tenant), orEmpty(vector.Principal), orEmpty(vector.Name), vector.Text,
+		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%q reads as %v, not %v", vector.Text, got, want)
 		}
@@ -332,8 +336,7 @@ func TestSec048ProfileOtherThanNativeIsRefused(t *testing.T) {
 	}
 }
 
-// The codes this SDK answers with are those of the registry, but the BUG-0284 code every SDK gives
-// a Plane it cannot reach, which the registry does not hold.
+// The codes this SDK answers with are those of the registry.
 func TestTheSDKsCodesAreTheRegistrys(t *testing.T) {
 	var registry struct {
 		Codes map[string]struct {
@@ -346,7 +349,7 @@ func TestTheSDKsCodesAreTheRegistrys(t *testing.T) {
 		held[entry.Code] = true
 	}
 	for _, code := range []string{
-		CodeUsage, CodeTimeout, CodeTLSClientCertificateRequired, CodeDecodeFailed, CodeHTTPStatus,
+		CodeUsage, CodeTimeout, CodeConnectFailed, CodeTLSClientCertificateRequired, CodeDecodeFailed, CodeHTTPStatus,
 		CodeUnauthenticated, CodeForbidden, CodeInvalidArgument, CodeInvalidSelector, CodeUseDPoPNonce,
 		CodeInvalidDPoPProof, CodeInvalidTarget, CodeTenantForbidden, CodeTenantFenced, CodeLedgerExpired,
 		CodePayloadMalformed, CodeValueUnrepresentable,
@@ -354,9 +357,6 @@ func TestTheSDKsCodesAreTheRegistrys(t *testing.T) {
 		if !held[code] {
 			t.Errorf("%s is not a code of the registry", code)
 		}
-	}
-	if held[CodeUnreachable] {
-		t.Errorf("%s is now in the registry: read it from there", CodeUnreachable)
 	}
 }
 

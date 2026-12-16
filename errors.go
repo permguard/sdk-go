@@ -11,13 +11,6 @@ import (
 	"google.golang.org/grpc/codes"
 )
 
-// CodeUnreachable is a Plane the client could not reach, whatever kept it from answering: a
-// refused, reset or closed connection, a name that does not resolve, a TLS handshake that fails.
-// With CodeTimeout, class ClassUnavailable, it is the refusal of a call that failed in the client,
-// the same on HTTP and gRPC and in every Permguard SDK (BUG-0284). A caller's own cancellation is
-// not a refusal: it is the context's error.
-const CodeUnreachable = "unreachable"
-
 // The Planes a client reaches, as its refusals name them.
 const (
 	dataPlaneNamed      = "the data plane"
@@ -43,7 +36,7 @@ func clientFailure(ctx context.Context, plane string, err error) error {
 	}
 	return &Refusal{
 		Class:   ClassUnavailable,
-		Code:    CodeUnreachable,
+		Code:    CodeConnectFailed,
 		Message: fmt.Sprintf("%s could not be reached: %v", plane, err),
 	}
 }

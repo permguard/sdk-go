@@ -24,6 +24,12 @@ const (
 	CodeUsage = "usage"
 	// CodeTimeout is a call whose timeout, or whose context's deadline, passed.
 	CodeTimeout = "timeout"
+	// CodeConnectFailed is a Plane the client could not reach, whatever kept it from answering: a
+	// refused, reset or closed connection, a name that does not resolve, a TLS handshake that
+	// fails. With CodeTimeout, class ClassUnavailable, it is the refusal of a call that failed in
+	// the client, the same on HTTP and gRPC (BUG-0284). A caller's own cancellation is not a
+	// refusal: it is the context's error.
+	CodeConnectFailed = "connect_failed"
 	// CodeTLSClientCertificateRequired is a listener that asks for a client certificate, reached
 	// with an access key or a token, which have none.
 	CodeTLSClientCertificateRequired = "tls_client_certificate_required"

@@ -38,6 +38,7 @@ const (
 	workloadMethod  = "/SpiffeWorkloadAPI/FetchX509SVID"
 	workloadHeader  = "workload.spiffe.io"
 	workloadTimeout = 10 * time.Second
+	workloadRetry   = 30 * time.Second
 )
 
 type workloadAPI struct {
@@ -95,6 +96,12 @@ func (w *workloadAPI) fetch() ([]byte, []byte, error) {
 		return w.chain, w.key, nil
 	}
 	svids, err := w.ask()
+	if err != nil && w.chain != nil {
+		// The agent down for a moment: the SVID held serves, and the socket is asked again later,
+		// never at every call.
+		w.renewAt = time.Now().Add(workloadRetry)
+		return w.chain, w.key, nil
+	}
 	if err != nil {
 		return nil, nil, usage(fmt.Sprintf("%s: %v", w, err))
 	}

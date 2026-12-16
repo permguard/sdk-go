@@ -314,7 +314,7 @@ func TestTheServerIsProvedToBeTheResourceWhenAsked(t *testing.T) {
 	permitted(t, clientOf(t, ca, authority, proved, credentials, WithExpectIdentifier()))
 	other, check := testHTTPPlane(t, ca, false, "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02")
 	_, err = clientOf(t, ca, authority, other, credentials, WithExpectIdentifier()).Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
-	if refusalCode(err) != CodeUnreachable || !strings.Contains(err.Error(), "is not "+testResource) || len(check.calls()) != 0 {
+	if refusalCode(err) != CodeConnectFailed || !strings.Contains(err.Error(), "is not "+testResource) || len(check.calls()) != 0 {
 		t.Fatalf("another data plane: %v", err)
 	}
 	if _, err := NewClient(proved, WithExpectIdentifier()); refusalCode(err) != CodeUsage {
@@ -334,10 +334,14 @@ func TestAClientThatGetsTokensNamesItsResourceAndItsPlatformPlane(t *testing.T) 
 		{WithCredentials(credentials), WithPlatformEndpoint("https://platform.acme.com:11443")},
 		{WithCredentials(credentials), WithResource(testResource)},
 		{WithCredentials(credentials), WithResource(testResource), WithPlatformEndpoint("http://platform.acme.com:11443")},
-		{WithCredentials(credentials), WithResource("permguard://acme.com/global/eu-west-1/control-plane/billing"),
-			WithPlatformEndpoint("https://platform.acme.com:11443")},
-		{WithCredentials(credentials), WithResource(testResource), WithPlatformEndpoint("https://platform.acme.com:11443"),
-			WithTLSConfig(&tls.Config{InsecureSkipVerify: true})},
+		{
+			WithCredentials(credentials), WithResource("permguard://acme.com/global/eu-west-1/control-plane/billing"),
+			WithPlatformEndpoint("https://platform.acme.com:11443"),
+		},
+		{
+			WithCredentials(credentials), WithResource(testResource), WithPlatformEndpoint("https://platform.acme.com:11443"),
+			WithTLSConfig(&tls.Config{InsecureSkipVerify: true}),
+		},
 	} {
 		if _, err := NewClient("https://dp-01.billing.acme.internal:7443", options...); refusalCode(err) != CodeUsage {
 			t.Errorf("refused: %v", err)
@@ -520,5 +524,78 @@ func TestANewAuthorityPlaneIsNeverFollowed(t *testing.T) {
 	source.held, source.readAt = &moved, time.Time{}
 	if held, err := source.authority(context.Background()); err != nil || held.url != authority.server.URL {
 		t.Fatalf("a new address was not followed: %+v %v", held, err)
+	}
+}
+
+// SDKs (`resource`): a token is asked only toward a data plane of the partition the Platform Plane
+// serves; another org's or partition's is refused before anything reaches the Authority Plane.
+func TestAResourceOfAnotherPartitionGetsNoToken(t *testing.T) {
+	ca := newTestCA(t)
+	authority := newTestAuthority(t, ca)
+	credentials, err := CredentialsFromKeyFile(keyFile(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint, check := testHTTPPlane(t, ca, false, "")
+	client, err := NewClient(endpoint, WithTLSConfig(&tls.Config{RootCAs: ca.pool, MinVersion: tls.VersionTLS12}),
+		WithResource("permguard://acme.com/0198f2aa-0000-7000-8000-000000000010/eu-west-1/data-plane/billing-dp-01"),
+		WithCredentials(credentials), WithPlatformEndpoint(authority.server.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, err := client.Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"}); refusalCode(err) != CodeUsage ||
+		authority.issued.Load() != 0 || len(check.calls()) != 0 {
+		t.Fatalf("a resource of another partition: %v", err)
+	}
+}
+
+// A listener with mutual TLS answers the discovery document to a client with an attestation: the
+// connection shows it, and the call carries no token.
+func TestTheDiscoveryDocumentOfAMutualTLSListener(t *testing.T) {
+	ca := newTestCA(t)
+	for name, plane := range testPlanes {
+		t.Run(name, func(t *testing.T) {
+			authority := newTestAuthority(t, ca)
+			endpoint, _ := plane(t, ca, true)
+			certFile, keyFile := ca.attestation(t, t.TempDir(), newECKey(t), testOrders, time.Now().Add(time.Hour))
+			credentials, err := CredentialsFromFiles(certFile, keyFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := clientOf(t, ca, authority, endpoint, credentials).GetConfiguration(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if authority.issued.Load() != 0 {
+				t.Fatal("a token was asked for the discovery document")
+			}
+		})
+	}
+}
+
+// A certificate halfway through its replacement, its new certificate written before its new key:
+// the attestation held serves while it is valid, and the new one is taken once both are there.
+func TestACertificateHalfwayThroughItsReplacementKeepsTheOneHeld(t *testing.T) {
+	ca := newTestCA(t)
+	directory := t.TempDir()
+	certFile, keyFile := ca.attestation(t, directory, newECKey(t), testOrders, time.Now().Add(time.Hour))
+	credentials, err := CredentialsFromFiles(certFile, keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, _ := credentials.attestation.current()
+	other := t.TempDir()
+	newCert, newKey := ca.attestation(t, other, newECKey(t), testOrders, time.Now().Add(time.Hour))
+	written, _ := os.ReadFile(newCert)
+	writeFile(t, certFile, written, 0o644)
+	time.Sleep(rereadEvery + 100*time.Millisecond)
+	if current, err := credentials.attestation.current(); err != nil || current != held {
+		t.Fatalf("halfway: %v", err)
+	}
+	written, _ = os.ReadFile(newKey)
+	writeFile(t, keyFile, written, 0o600)
+	time.Sleep(rereadEvery + 100*time.Millisecond)
+	if current, err := credentials.attestation.current(); err != nil || current == held {
+		t.Fatalf("replaced: %v", err)
 	}
 }

@@ -40,12 +40,12 @@ check:
 
 lint:
 	go vet ./...
-	gofmt -s -w **/**.go
+	gofmt -s -w .
 	gofumpt -l -w .
 	golangci-lint run --disable-all --enable staticcheck
 
 lint-fix:
-	gofmt -s -w **/**.go
+	gofmt -s -w .
 	go vet ./...
 	gofumpt -l -w .
 	golangci-lint run ./... --fix

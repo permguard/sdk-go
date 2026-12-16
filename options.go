@@ -51,6 +51,10 @@ func WithTLSConfig(config *tls.Config) Option {
 			return errors.New("the TLS config names no client certificate: a client shows its credential's, " +
 				"given with WithCredentials")
 		}
+		if config.VerifyConnection != nil {
+			return errors.New("the TLS config sets no VerifyConnection: the client checks the server, " +
+				"and WithExpectIdentifier proves its identifier")
+		}
 		options.tlsConfig = config.Clone()
 		return nil
 	}

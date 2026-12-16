@@ -126,7 +126,7 @@ func TestAnUnreachableDataPlaneIsTheSameRefusalOnBothTransports(t *testing.T) {
 		}
 		_, err = client.Evaluate(context.Background(), &EvaluateRequest{Zone: "acme", Ledger: "main"})
 		refusal := refusalOf(t, err)
-		if refusal.Class != ClassUnavailable || refusal.Code != CodeUnreachable {
+		if refusal.Class != ClassUnavailable || refusal.Code != CodeConnectFailed {
 			t.Fatalf("%s: unreachable refusal = %+v", endpoint, refusal)
 		}
 		_ = client.Close()
@@ -180,7 +180,7 @@ func TestContextValuesFollowTheServersRuleOnBothTransports(t *testing.T) {
 		}
 		// 2^53 passes the check: the call goes on, and fails only as unreachable.
 		for _, value := range []any{int64(1 << 53), int64(-(1 << 53)), uint64(1 << 53), 0.5} {
-			if refusal := refusalOf(t, ask(value)); refusal.Code != CodeUnreachable {
+			if refusal := refusalOf(t, ask(value)); refusal.Code != CodeConnectFailed {
 				t.Fatalf("%s: %v refused before sending: %+v", endpoint, value, refusal)
 			}
 		}
@@ -242,7 +242,7 @@ func TestAPeerThatClosesOrSpeaksNoTLSIsTheSameRefusalOnBothTransports(t *testing
 		}
 		_, err = client.Evaluate(context.Background(), &EvaluateRequest{Zone: "acme", Ledger: "main"})
 		refusal := refusalOf(t, err)
-		if refusal.Class != ClassUnavailable || refusal.Code != CodeUnreachable {
+		if refusal.Class != ClassUnavailable || refusal.Code != CodeConnectFailed {
 			t.Fatalf("%s: refusal = %+v", endpoint, refusal)
 		}
 		_ = client.Close()

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"sort"
@@ -32,6 +33,7 @@ const EnvPlatformEndpoint = "PERMGUARD_PLATFORM_ENDPOINT"
 const (
 	platformPath      = "/.well-known/permguard-platform"
 	platformRefresh   = 5 * time.Minute
+	platformRetry     = 30 * time.Second
 	platformMaxBytes  = 64 << 10
 	platformVersion   = 1
 	platformReadLimit = 10 * time.Second
@@ -96,6 +98,8 @@ func (p *platformSource) authority(ctx context.Context) (authorityPlane, error) 
 	case err != nil && p.held == nil:
 		return authorityPlane{}, err
 	case err != nil:
+		// The document held serves; the Platform Plane is read again sooner than a refresh.
+		p.readAt = p.readAt.Add(platformRetry - platformRefresh)
 	case p.held == nil:
 		p.platform, p.held = platform, read
 	case platform.String() == p.platform.String() && read.identifier.String() == p.held.identifier.String():
@@ -132,8 +136,10 @@ func (p *platformSource) read(ctx context.Context) (Identifier, *authorityPlane,
 		return Identifier{}, nil, clientFailure(ctx, platformPlaneNamed, err)
 	}
 	unread := func(why string) error {
-		return &Refusal{Class: ClassUnavailable, Code: CodeDecodeFailed,
-			Message: fmt.Sprintf("the Platform Plane's document at %s could not be read: %s", p.endpoint, why)}
+		return &Refusal{
+			Class: ClassUnavailable, Code: CodeDecodeFailed,
+			Message: fmt.Sprintf("the Platform Plane's document at %s could not be read: %s", p.endpoint, why),
+		}
 	}
 	if response.StatusCode != http.StatusOK {
 		return Identifier{}, nil, unread(fmt.Sprintf("it answered %d", response.StatusCode))
@@ -185,8 +191,11 @@ func decodePlatform(payload []byte) (Identifier, *authorityPlane, string) {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
 	var document platformDocument
-	if err := decoder.Decode(&document); err != nil || decoder.More() {
+	if err := decoder.Decode(&document); err != nil {
 		return Identifier{}, nil, fmt.Sprintf("it does not read: %v", err)
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return Identifier{}, nil, "it holds more than one JSON document"
 	}
 	if document.Version != platformVersion {
 		return Identifier{}, nil, fmt.Sprintf("its version is %d, not %d", document.Version, platformVersion)
@@ -229,8 +238,10 @@ func decodePlatform(payload []byte) (Identifier, *authorityPlane, string) {
 			authority = identifier
 		}
 	}
-	addresses := []string{document.Authority.URL, document.Audit.Peer, document.Audit.URL,
-		document.Inventory.Peer, document.Inventory.URL}
+	addresses := []string{
+		document.Authority.URL, document.Audit.Peer, document.Audit.URL,
+		document.Inventory.Peer, document.Inventory.URL,
+	}
 	for _, history := range append(document.Audit.History, document.Inventory.History...) {
 		addresses = append(addresses, history.URL)
 	}

@@ -56,6 +56,12 @@ type givenToken struct{ token string }
 
 func (givenToken) attested() (*attestation, error) { return nil, nil }
 
+// String never shows the token.
+func (givenToken) String() string { return "a token given by the caller" }
+
+// GoString never shows the token.
+func (givenToken) GoString() string { return "a token given by the caller" }
+
 func (g givenToken) headers(_ context.Context, on listener, address string, _ *attestation, _, _, _ string) ([][2]string, bool, error) {
 	if on == listenerMTLS {
 		return nil, false, &Refusal{

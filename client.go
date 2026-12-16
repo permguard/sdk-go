@@ -55,10 +55,10 @@ func NewClient(endpoint string, supplied ...Option) (*Client, error) {
 		return nil, fmt.Errorf("parse Permguard endpoint: embedded credentials are not allowed")
 	}
 	if parsed.Path != "" && parsed.Path != "/" {
-		return nil, fmt.Errorf("Permguard endpoint must not contain a path")
+		return nil, fmt.Errorf("parse Permguard endpoint: a path is not allowed")
 	}
 	if parsed.RawQuery != "" || parsed.Fragment != "" {
-		return nil, fmt.Errorf("Permguard endpoint must not contain a query or fragment")
+		return nil, fmt.Errorf("parse Permguard endpoint: a query or a fragment is not allowed")
 	}
 	parsed.Scheme = strings.ToLower(parsed.Scheme)
 	secure := parsed.Scheme == "https" || parsed.Scheme == "grpcs"
@@ -147,10 +147,10 @@ func (c *Client) EvaluateMany(ctx context.Context, request *EvaluateRequest) (*E
 
 func (c *Client) evaluate(ctx context.Context, request *EvaluateRequest, many bool) (*EvaluateResponse, error) {
 	if c == nil || c.transport == nil {
-		return nil, fmt.Errorf("Permguard client is not initialized")
+		return nil, fmt.Errorf("the Permguard client is not initialized")
 	}
 	if request == nil {
-		return nil, fmt.Errorf("Permguard evaluation request cannot be nil")
+		return nil, fmt.Errorf("the Permguard evaluation request cannot be nil")
 	}
 	if err := checkValues(request); err != nil {
 		return nil, err
@@ -163,7 +163,7 @@ func (c *Client) evaluate(ctx context.Context, request *EvaluateRequest, many bo
 // GetConfiguration returns the native PDP v1 discovery document.
 func (c *Client) GetConfiguration(ctx context.Context) (*Configuration, error) {
 	if c == nil || c.transport == nil {
-		return nil, fmt.Errorf("Permguard client is not initialized")
+		return nil, fmt.Errorf("the Permguard client is not initialized")
 	}
 	ctx, cancel := withTimeout(ctx, c.timeout)
 	defer cancel()

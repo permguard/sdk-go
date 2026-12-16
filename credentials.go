@@ -50,18 +50,21 @@ type Credentials struct {
 }
 
 // String names the credential, never its secret.
-func (c *Credentials) String() string {
+func (c Credentials) String() string {
 	switch {
-	case c == nil:
-		return "no credential"
 	case c.keyFile != "":
 		return "the access key of " + c.keyFile
 	case c.attestation != nil:
 		return c.attestation.String()
-	default:
+	case c.token != "":
 		return "a token given by the caller"
+	default:
+		return "no credential"
 	}
 }
+
+// GoString names the credential, never its secret, as String does.
+func (c Credentials) GoString() string { return c.String() }
 
 // CredentialsFromEnv reads the one credential the environment names: an access key's file
 // (PERMGUARD_SECRET_KEY_FILE), a certificate and its key (PERMGUARD_TLS_CERT_FILE and
@@ -284,19 +287,28 @@ func (s *attestationSource) current() (*attestation, error) {
 	} else {
 		chainPEM, keyPEM, err = s.readFiles()
 	}
+	var read *attestation
+	if err == nil {
+		digest := sha256.Sum256(append(append([]byte{}, chainPEM...), keyPEM...))
+		if s.held != nil && s.held.digest == digest {
+			s.readAt = now
+			return s.held, nil
+		}
+		if read, err = readAttestation(chainPEM, keyPEM); err != nil {
+			err = usage(fmt.Sprintf("%s: %v", s, err))
+		} else {
+			read.digest = digest
+		}
+	}
 	if err != nil {
+		// Files halfway through their replacement, or a Workload API down for a moment: the
+		// attestation held serves while it is valid, and is read again a second later.
+		if s.held != nil && now.Before(s.held.notAfter) {
+			s.readAt = now
+			return s.held, nil
+		}
 		return nil, err
 	}
-	digest := sha256.Sum256(append(append([]byte{}, chainPEM...), keyPEM...))
-	if s.held != nil && s.held.digest == digest {
-		s.readAt = now
-		return s.held, nil
-	}
-	read, err := readAttestation(chainPEM, keyPEM)
-	if err != nil {
-		return nil, usage(fmt.Sprintf("%s: %v", s, err))
-	}
-	read.digest = digest
 	s.held, s.readAt = read, now
 	return read, nil
 }

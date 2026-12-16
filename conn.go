@@ -71,6 +71,9 @@ func (b tlsBase) handshakeConfig(serverName string, shown *attestation, asked *a
 		config.ServerName = serverName
 	}
 	config.NextProtos = protocols
+	// Every connection makes a full handshake, so it tells whether its listener asks for a
+	// certificate: a resumed session would not.
+	config.ClientSessionCache = nil
 	config.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 		asked.Store(true)
 		if shown == nil {
@@ -108,6 +111,26 @@ type wireConn struct {
 	broken bool
 	// reused is a connection kept from an earlier request.
 	reused bool
+	// answered counts the bytes read of the answer to the request on it now.
+	answered int64
+}
+
+// counting counts the bytes a connection reads.
+type counting struct {
+	conn  net.Conn
+	count *int64
+}
+
+func (c counting) Read(buffer []byte) (int, error) {
+	read, err := c.conn.Read(buffer)
+	*c.count += int64(read)
+	return read, err
+}
+
+func newWireConn(conn net.Conn, on listener, shown *attestation) *wireConn {
+	held := &wireConn{conn: conn, listener: on, shown: shown}
+	held.reader = bufio.NewReader(counting{conn: conn, count: &held.answered})
+	return held
 }
 
 // dialWire connects to `endpoint` (`http`, `https`, `grpcs` hosts alike), over TLS unless it is
@@ -120,7 +143,7 @@ func dialWire(ctx context.Context, endpoint *url.URL, base tlsBase, shown *attes
 		return nil, err
 	}
 	if endpoint.Scheme == "http" {
-		return &wireConn{conn: raw, reader: bufio.NewReader(raw), listener: listenerPlain}, nil
+		return newWireConn(raw, listenerPlain, nil), nil
 	}
 	var asked atomic.Bool
 	secured := tls.Client(raw, base.handshakeConfig(endpoint.Hostname(), shown, &asked, []string{"http/1.1"}))
@@ -128,11 +151,10 @@ func dialWire(ctx context.Context, endpoint *url.URL, base tlsBase, shown *attes
 		_ = raw.Close()
 		return nil, err
 	}
-	held := &wireConn{conn: secured, reader: bufio.NewReader(secured), listener: listenerTLS, shown: shown}
 	if asked.Load() {
-		held.listener = listenerMTLS
+		return newWireConn(secured, listenerMTLS, shown), nil
 	}
-	return held, nil
+	return newWireConn(secured, listenerTLS, shown), nil
 }
 
 // roundTrip sends `request` on the connection and reads its answer whole, at most
@@ -149,6 +171,7 @@ func (c *wireConn) roundTrip(ctx context.Context, request *http.Request) (*http.
 		}
 		_ = c.conn.SetDeadline(time.Time{})
 	}()
+	c.answered = int64(c.reader.Buffered())
 	var buffered bytes.Buffer
 	if err := request.Write(&buffered); err != nil {
 		c.broken = true

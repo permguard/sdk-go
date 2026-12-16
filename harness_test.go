@@ -248,10 +248,14 @@ func (a *testAuthority) document() []byte {
 			"identifier": "permguard://acme.com/global/eu-west-1/authority-plane",
 			"url":        a.server.URL, "issuer": "https://issuer.acme.com",
 		},
-		"audit": map[string]any{"identifier": "permguard://acme.com/global/eu-west-1/audit-plane",
-			"peer": "https://audit.acme.internal:5445", "url": "https://audit.acme.com:9443", "history": []any{}},
-		"inventory": map[string]any{"identifier": "permguard://acme.com/global/eu-west-1/inventory-plane",
-			"peer": "https://inventory.acme.internal:5445", "url": "https://inventory.acme.com:10443", "history": []any{}},
+		"audit": map[string]any{
+			"identifier": "permguard://acme.com/global/eu-west-1/audit-plane",
+			"peer":       "https://audit.acme.internal:5445", "url": "https://audit.acme.com:9443", "history": []any{},
+		},
+		"inventory": map[string]any{
+			"identifier": "permguard://acme.com/global/eu-west-1/inventory-plane",
+			"peer":       "https://inventory.acme.internal:5445", "url": "https://inventory.acme.com:10443", "history": []any{},
+		},
 	}
 	encoded, _ := json.Marshal(body)
 	digest, err := platformDigest(encoded)

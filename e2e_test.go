@@ -181,7 +181,7 @@ func TestAgainstARealDataPlane(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer other.Close()
-	if _, err := other.Evaluate(context.Background(), ask("alice")); !errors.As(err, &refusal) || refusal.Code != CodeUnreachable {
+	if _, err := other.Evaluate(context.Background(), ask("alice")); !errors.As(err, &refusal) || refusal.Code != CodeConnectFailed {
 		t.Fatalf("another data plane's identifier: %v", err)
 	}
 }
