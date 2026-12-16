@@ -145,7 +145,7 @@ func TestAGRPCEndpointWithoutAPortAndASecondClose(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := client.transport.(*grpcTransport).connection.CanonicalTarget(); got != "dns:///"+target && got != "passthrough:///"+target {
+		if got := client.transport.(*grpcTransport).channel.CanonicalTarget(); got != "dns:///"+target && got != "passthrough:///"+target {
 			t.Fatalf("%s dials %s, not %s", endpoint, got, target)
 		}
 		if err := client.Close(); err != nil {

@@ -21,13 +21,13 @@ var exactLimit = new(big.Int).Lsh(big.NewInt(1), 53)
 func checkValues(request *EvaluateRequest) error {
 	encoded, err := json.Marshal(request)
 	if err != nil {
-		return &Refusal{Class: "validation", Code: "payload_malformed", Message: fmt.Sprintf("the request is not JSON: %v", err)}
+		return &Refusal{Class: ClassValidation, Code: CodePayloadMalformed, Message: fmt.Sprintf("the request is not JSON: %v", err)}
 	}
 	decoder := json.NewDecoder(bytes.NewReader(encoded))
 	decoder.UseNumber()
 	var decoded any
 	if err := decoder.Decode(&decoded); err != nil {
-		return &Refusal{Class: "validation", Code: "payload_malformed", Message: fmt.Sprintf("the request is not JSON: %v", err)}
+		return &Refusal{Class: ClassValidation, Code: CodePayloadMalformed, Message: fmt.Sprintf("the request is not JSON: %v", err)}
 	}
 	return checkNumbers(decoded)
 }
@@ -42,8 +42,8 @@ func checkNumbers(value any) error {
 		integer, ok := new(big.Int).SetString(text, 10)
 		if !ok || new(big.Int).Abs(integer).Cmp(exactLimit) > 0 {
 			return &Refusal{
-				Class:   "validation",
-				Code:    "value_unrepresentable",
+				Class:   ClassValidation,
+				Code:    CodeValueUnrepresentable,
 				Message: fmt.Sprintf("%s is beyond the largest integer both transports carry exactly (2^53): send it as a string", text),
 			}
 		}

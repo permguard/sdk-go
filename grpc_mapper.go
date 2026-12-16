@@ -60,7 +60,7 @@ func requestToProto(request *EvaluateRequest) (*pdpv1.EvaluateRequest, error) {
 	return &pdpv1.EvaluateRequest{
 		Zone:                request.Zone,
 		Ledger:              request.Ledger,
-		Profile:             request.Profile,
+		Profile:             present(request.Profile),
 		Subject:             subject,
 		Resource:            resource,
 		Action:              action,
@@ -70,7 +70,7 @@ func requestToProto(request *EvaluateRequest) (*pdpv1.EvaluateRequest, error) {
 		EvaluationsSemantic: semantic,
 		RequestId:           request.RequestID,
 		PartitionInputs:     inputs,
-		RequestNonce:        request.RequestNonce,
+		RequestNonce:        present(request.RequestNonce),
 	}, nil
 }
 
@@ -124,9 +124,18 @@ func evaluationToProto(evaluation *Evaluation) (*pdpv1.Evaluation, error) {
 		Resource:        resource,
 		Action:          action,
 		Context:         context,
-		RequestId:       evaluation.RequestID,
+		RequestId:       present(evaluation.RequestID),
 		PartitionInputs: inputs,
 	}, nil
+}
+
+// present is a field the Go model leaves empty when it is absent: absent on the wire too, as the
+// JSON binding omits it, so both transports send the same request (BUG-0355).
+func present(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
 }
 
 func entityToProto(entity *Entity) (*pdpv1.Entity, error) {

@@ -41,8 +41,8 @@ func TestTheNonceTheAttestationAndTheEvidenceTravelOnBothTransports(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mapped.RequestNonce != request.RequestNonce {
-		t.Fatalf("gRPC nonce: %q", mapped.RequestNonce)
+	if mapped.GetRequestNonce() != request.RequestNonce {
+		t.Fatalf("gRPC nonce: %q", mapped.GetRequestNonce())
 	}
 	encoded, err := json.Marshal(request)
 	if err != nil {

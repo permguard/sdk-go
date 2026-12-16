@@ -20,8 +20,8 @@ func TestHTTPTransportServesNativePDPContract(t *testing.T) {
 			if request.Method != http.MethodPost {
 				t.Errorf("method = %s, want POST", request.Method)
 			}
-			if got := request.Header.Get("Authorization"); got != "Bearer test" {
-				t.Errorf("authorization = %q", got)
+			if got := request.Header.Get("Authorization"); got != "" {
+				t.Errorf("a client without a credential sends authorization %q", got)
 			}
 			var payload EvaluateRequest
 			if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
@@ -41,7 +41,7 @@ func TestHTTPTransportServesNativePDPContract(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client, err := NewClient(server.URL, WithHeader("Authorization", "Bearer test"))
+	client, err := NewClient(server.URL)
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}

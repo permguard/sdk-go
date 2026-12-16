@@ -67,8 +67,9 @@ func (server *testPDPServer) GetConfiguration(
 }
 
 func (server *testPDPServer) assertMetadata(ctx context.Context) {
+	// A client without a credential sends none.
 	held, _ := metadata.FromIncomingContext(ctx)
-	if got := held.Get("authorization"); len(got) != 1 || got[0] != "Bearer test" {
+	if got := held.Get("authorization"); len(got) != 0 {
 		server.testing.Errorf("authorization metadata = %#v", got)
 	}
 }
@@ -91,7 +92,7 @@ func TestGRPCTransportServesNativePDPContract(t *testing.T) {
 	}()
 	defer server.Stop()
 
-	client, err := NewClient("grpc://"+listener.Addr().String(), WithHeader("Authorization", "Bearer test"))
+	client, err := NewClient("grpc://"+listener.Addr().String())
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
