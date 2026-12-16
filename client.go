@@ -111,6 +111,13 @@ func authorizerOf(options clientOptions, secure bool, base tlsBase) (authorizer,
 		return nil, usage("a credential is presented only over TLS: the endpoint is https:// or grpcs://")
 	}
 	if !credentials.obtains() {
+		if options.resource == "" {
+			return nil, usage("a given token is a bearer for one data plane: WithResource names it, and the " +
+				"token's audience is checked against it before it is sent")
+		}
+		if err := checkGivenToken(credentials.token, options.resource); err != nil {
+			return nil, err
+		}
 		return givenToken{token: credentials.token}, nil
 	}
 	if options.resource == "" {

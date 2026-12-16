@@ -36,8 +36,9 @@ const (
 	// CodeIdentityMismatch is a server reached that is not the Plane the client named: its
 	// certificate does not name the resource as its URI SAN (WithExpectIdentifier).
 	CodeIdentityMismatch = "identity_mismatch"
-	// CodeDecodeFailed is an answer that does not read as what was asked.
-	CodeDecodeFailed = "decode_failed"
+	// CodeMalformedResponse is an answer that does not read as the contract's: the data plane's, the
+	// Platform Plane's document or the Authority Plane's token answer. Class ClassUnavailable.
+	CodeMalformedResponse = "malformed_response"
 	// CodeHTTPStatus is an HTTP answer that carried no code of its own.
 	CodeHTTPStatus = "http_status"
 	// CodeUnauthenticated is a credential refused, or a token the client will not send.

@@ -157,7 +157,7 @@ func (c *Credentials) obtains() bool { return c != nil && c.token == "" }
 
 // readKeyFile reads an access key's file: its access key and its secret key.
 func readKeyFile(path string) (string, []byte, error) {
-	text, err := readPrivateFile(path, "the access key's file")
+	text, err := readPrivateFile(path, "the secret key file")
 	if err != nil {
 		return "", nil, err
 	}
@@ -179,9 +179,16 @@ func readKeyFile(path string) (string, []byte, error) {
 	return accessKey, secretKey, nil
 }
 
-// readPrivateFile reads a file holding a secret, refused when others than its owner may read it:
-// mode 0600, or root's without group write or others' read.
+// readPrivateFile reads a file holding a secret as the Permguard CLI reads its secret key file:
+// the reader's own file, named, not linked to, that nobody else may read (0600), or root's that its
+// group may only read (0440), as an orchestrator mounts a secret; refused otherwise, in the CLI's
+// words.
 func readPrivateFile(path, what string) ([]byte, error) {
+	named, err := os.Lstat(path)
+	if err != nil {
+		return nil, usage(fmt.Sprintf("%s %s: %v", what, path, err))
+	}
+	linked := named.Mode()&os.ModeSymlink != 0
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, usage(fmt.Sprintf("%s %s: %v", what, path, err))
@@ -194,8 +201,8 @@ func readPrivateFile(path, what string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, usage(fmt.Sprintf("%s %s is not a regular file", what, path))
 	}
-	if why := openToOthers(info); why != "" {
-		return nil, usage(fmt.Sprintf("%s %s %s", what, path, why))
+	if why := openToOthers(info, linked); why != "" {
+		return nil, usage(fmt.Sprintf("%s %s: %s", what, path, why))
 	}
 	return readBounded(file, path, what)
 }
@@ -211,9 +218,10 @@ func readBounded(reader io.Reader, path, what string) ([]byte, error) {
 	return text, nil
 }
 
-// openToOthers says why a secret's file is open to others than its owner, or nothing. On Windows
-// the file's access list is the deployment's to set: nothing is said there.
-func openToOthers(info os.FileInfo) string {
+// openToOthers says why a secret's file is refused, by its owner, its mode and whether its path
+// named a link, or nothing: the Permguard CLI's rule. On Windows the Go standard library reads no
+// access list: nothing is said there, as the README says.
+func openToOthers(info os.FileInfo, linked bool) string {
 	if runtime.GOOS == "windows" {
 		return ""
 	}
@@ -224,6 +232,9 @@ func openToOthers(info os.FileInfo) string {
 	mode := info.Mode().Perm()
 	switch {
 	case owner == uint32(os.Getuid()):
+		if linked {
+			return "is a link: name the file itself"
+		}
 		if mode&0o077 != 0 {
 			return "may be read by others than its owner: chmod 600 it"
 		}
@@ -323,7 +334,7 @@ func (s *attestationSource) readFiles() ([]byte, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	keyPEM, err := readPrivateFile(s.keyFile, "the attestation's key")
+	keyPEM, err := readPrivateFile(s.keyFile, "the private key")
 	if err != nil {
 		return nil, nil, err
 	}

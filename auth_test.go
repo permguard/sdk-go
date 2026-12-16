@@ -13,6 +13,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
@@ -277,7 +278,7 @@ func TestAGivenTokenIsABearerOverTLSOnly(t *testing.T) {
 	}
 	trust := WithCAFile(ca.file)
 	endpoint, check := testHTTPPlane(t, ca, false, "")
-	client, err := NewClient(endpoint, trust, WithCredentials(credentials))
+	client, err := NewClient(endpoint, trust, WithResource(testResource), WithCredentials(credentials))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +288,7 @@ func TestAGivenTokenIsABearerOverTLSOnly(t *testing.T) {
 		t.Fatalf("the plane saw %v", calls)
 	}
 	endpoint, _ = testHTTPPlane(t, ca, true, "")
-	mutual, err := NewClient(endpoint, trust, WithCredentials(credentials))
+	mutual, err := NewClient(endpoint, trust, WithResource(testResource), WithCredentials(credentials))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,6 +298,26 @@ func TestAGivenTokenIsABearerOverTLSOnly(t *testing.T) {
 	}
 	if _, err := CredentialsFromToken("two words"); refusalCode(err) != CodeUsage {
 		t.Fatalf("a token of two words: %v", err)
+	}
+	// A given token is a bearer for one data plane: the resource is required, and the token must
+	// be an access token, bound to no key, whose audience is the resource.
+	segment := func(value string) string { return base64.RawURLEncoding.EncodeToString([]byte(value)) }
+	for name, given := range map[string]string{
+		"another audience": segment(`{"typ":"at+jwt"}`) + "." + segment(`{"aud":"permguard://acme.com/global/eu-west-1/data-plane/other"}`) + ".c2ln",
+		"bound to a key":   segment(`{"typ":"at+jwt"}`) + "." + segment(`{"aud":"`+testResource+`","cnf":{"jkt":"x"}}`) + ".c2ln",
+		"no access token":  segment(`{"typ":"JWT"}`) + "." + segment(`{"aud":"`+testResource+`"}`) + ".c2ln",
+		"no JWT":           "opaque-token",
+	} {
+		token, err := CredentialsFromToken(given)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewClient(endpoint, trust, WithResource(testResource), WithCredentials(token)); refusalCode(err) != CodeUsage {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := NewClient(endpoint, trust, WithCredentials(credentials)); refusalCode(err) != CodeUsage {
+		t.Errorf("a given token without the resource: %v", err)
 	}
 }
 
@@ -408,8 +429,21 @@ func TestCredentialsFromTheEnvironment(t *testing.T) {
 	if err := os.Chmod(secret, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CredentialsFromSecretKeyFile(secret); refusalCode(err) != CodeUsage || !strings.Contains(err.Error(), "chmod 600") {
+	if _, err := CredentialsFromSecretKeyFile(secret); refusalCode(err) != CodeUsage ||
+		!strings.Contains(err.Error(), "the secret key file "+secret+": may be read by others than its owner: chmod 600 it") {
 		t.Fatalf("a key file others read: %v", err)
+	}
+	// The CLI's rule: the reader's own file is named, not linked to.
+	if err := os.Chmod(secret, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(directory, "linked.key")
+	if err := os.Symlink(secret, linked); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CredentialsFromSecretKeyFile(linked); refusalCode(err) != CodeUsage ||
+		!strings.Contains(err.Error(), "is a link: name the file itself") {
+		t.Fatalf("a key file reached through a link: %v", err)
 	}
 	if err := os.Chmod(keyFile_, 0o640); err != nil {
 		t.Fatal(err)

@@ -195,7 +195,10 @@ func (c *wireConn) roundTrip(ctx context.Context, request *http.Request) (*http.
 	}
 	if len(payload) > maxResponseBytes {
 		c.broken = true
-		return nil, nil, fmt.Errorf("the answer exceeds %d bytes", maxResponseBytes)
+		return nil, nil, &Refusal{
+			Class: ClassUnavailable, Code: CodeMalformedResponse,
+			Message: fmt.Sprintf("the answer exceeds %d bytes", maxResponseBytes),
+		}
 	}
 	if response.Close {
 		c.broken = true

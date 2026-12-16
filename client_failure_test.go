@@ -248,3 +248,22 @@ func TestAPeerThatClosesOrSpeaksNoTLSIsTheSameRefusalOnBothTransports(t *testing
 		_ = client.Close()
 	}
 }
+
+// An answer that does not read as the contract's is malformed_response, class unavailable, as in
+// every Permguard SDK.
+func TestAnAnswerThatDoesNotReadIsAMalformedResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		_, _ = response.Write([]byte("not the contract's answer"))
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewClient(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	_, err = client.Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
+	var refusal *Refusal
+	if !errors.As(err, &refusal) || refusal.Class != ClassUnavailable || refusal.Code != CodeMalformedResponse {
+		t.Fatalf("a malformed answer: %v", err)
+	}
+}

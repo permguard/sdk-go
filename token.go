@@ -313,7 +313,7 @@ func (s *tokenSource) obtain(ctx context.Context, resource string, asked profile
 	if err := json.Unmarshal(payload, &answer); err != nil || answer.AccessToken == "" || answer.ExpiresIn <= 0 ||
 		answer.ExpiresIn > maxTokenLifetime {
 		return issued{}, &Refusal{
-			Class: ClassUnavailable, Code: CodeDecodeFailed,
+			Class: ClassUnavailable, Code: CodeMalformedResponse,
 			Message: "the Authority Plane answered something that is not a token answer",
 		}
 	}

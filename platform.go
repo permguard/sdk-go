@@ -137,7 +137,7 @@ func (p *platformSource) read(ctx context.Context) (Identifier, *authorityPlane,
 	}
 	unread := func(why string) error {
 		return &Refusal{
-			Class: ClassUnavailable, Code: CodeDecodeFailed,
+			Class: ClassUnavailable, Code: CodeMalformedResponse,
 			Message: fmt.Sprintf("the Platform Plane's document at %s could not be read: %s", p.endpoint, why),
 		}
 	}

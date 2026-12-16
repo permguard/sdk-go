@@ -75,3 +75,21 @@ func (g givenToken) headers(_ context.Context, on listener, address string, _ *a
 }
 
 func (givenToken) refused() {}
+
+// checkGivenToken refuses a given token that is not an access key's bearer for `resource`: an
+// access token (`typ` `at+jwt`), bound to no key (no `cnf`), whose `aud` is the resource. It is
+// refused before anything is sent, as in every Permguard SDK.
+func checkGivenToken(token, resource string) error {
+	header, claims, ok := jwtParts(token)
+	if !ok || header["typ"] != "at+jwt" {
+		return usage("the token given is not an access token, a JWT of `typ` at+jwt")
+	}
+	if _, bound := claims["cnf"]; bound {
+		return usage("the token given is bound to a key (`cnf`): only an access key's bearer is given; " +
+			"a credential with a key gets its own tokens")
+	}
+	if claims["aud"] != resource {
+		return usage("the token given is not for " + resource + ": its `aud` names another destination")
+	}
+	return nil
+}

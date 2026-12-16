@@ -143,7 +143,10 @@ func (transport *httpTransport) call(
 		return refusalFromHTTP(response.StatusCode, payload)
 	}
 	if err := json.Unmarshal(payload, target); err != nil {
-		return fmt.Errorf("decode Permguard HTTP response: %w", err)
+		return &Refusal{
+			Class: ClassUnavailable, Code: CodeMalformedResponse,
+			Message: fmt.Sprintf("the data plane's answer does not read: %v", err),
+		}
 	}
 	return nil
 }
