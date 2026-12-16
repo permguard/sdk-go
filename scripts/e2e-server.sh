@@ -55,8 +55,9 @@ else
     -o "$work/config.yml"
 fi
 
-# Every port moved by the offset; the Control and Data Planes over TLS, the Data Plane with its own
-# attestation, its gRPC listener with mutual TLS; no decision served without a credential.
+# Every port moved by the offset; the Control and Data Planes over TLS, each serving its own
+# attestation, which the CLI proves by its URI SAN; the Data Plane's gRPC listener with mutual TLS;
+# no decision served without a credential.
 offset="${E2E_PORT_OFFSET:-0}"
 for port in 5443 5444 5445 6443 7443 8443 9443 10443 11443; do
   perl -pi -e "s/(127\.0\.0\.1|localhost):${port}\b/\$1:$((port + offset))/g" "$work/config.yml"
@@ -69,7 +70,7 @@ perl -0pi -e '
   s/      - operations: \[decision\.evaluate\]\n        selector: "plane\/data\/\*"\n//;
   s/working_dir: \.volume\/all-in-one/working_dir: volume/;
   s{(controlPlane:\n  public:\n    http:\n      enabled: true\n      addr: 127\.0\.0\.1:(\d+)\n)(    grpc:\n      enabled: true\n      addr: 127\.0\.0\.1:\d+\n)}
-   {$1      public_url: "https://localhost:$2"\n      tls:\n        cert: tls/server.pem\n        key: tls/server.key\n$3      tls:\n        cert: tls/server.pem\n        key: tls/server.key\n};
+   {$1      public_url: "https://localhost:$2"\n      tls:\n        cert: tls/control-plane.pem\n        key: tls/control-plane.key\n$3      tls:\n        cert: tls/control-plane.pem\n        key: tls/control-plane.key\n};
   s{(dataPlane:\n  public:\n    http:\n      enabled: true\n      addr: 127\.0\.0\.1:(\d+)\n)    grpc:\n      enabled: true\n      addr: 127\.0\.0\.1:\d+\n}
    {$1      public_url: "https://localhost:$2"\n      tls:\n        cert: tls/data-plane.pem\n        key: tls/data-plane.key\n    grpc:\n      enabled: true\n      addr: 127.0.0.1:MTLS\n      tls:\n        cert: tls/data-plane.pem\n        key: tls/data-plane.key\n        client_auth: attestation\n};
 ' "$work/config.yml"

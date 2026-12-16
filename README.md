@@ -104,6 +104,7 @@ That profile is the ledger's, a set of partitions: it is not the resource profil
 
 | Field             | What it says                                                            |
 | ----------------- | ----------------------------------------------------------------------- |
+| `Tenant`          | the tenant the zone belongs to; empty is `application`                  |
 | `Zone`, `Ledger`  | the ledger whose policies decide, in its zone                           |
 | `Profile`         | the profile of the ledger's manifest that selects the partitions to run |
 | `Subject`         | who asks: a type and an id, with optional properties                    |

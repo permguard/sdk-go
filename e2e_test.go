@@ -107,6 +107,21 @@ func TestAgainstARealDataPlane(t *testing.T) {
 				t.Fatalf("an unknown ledger: %v", err)
 			}
 
+			// The tenant beside the zone: `application`, the zone's own, decides as when left out;
+			// another tenant holds no such zone, so the request is refused, never decided.
+			named := ask("alice")
+			named.Tenant = "application"
+			permit, err = client.Evaluate(ctx, named)
+			if err != nil || !permit.Decision {
+				t.Fatalf("alice reads, the tenant named: %+v %v", permit, err)
+			}
+			elsewhere := ask("alice")
+			elsewhere.Tenant = "0198f2aa-0000-7000-8000-000000000077"
+			_, err = client.Evaluate(ctx, elsewhere)
+			if !errors.As(err, &refusal) || refusal.Class != ClassAuthorization || refusal.Code != CodeForbidden {
+				t.Fatalf("a zone of another tenant: %v", err)
+			}
+
 			// An authenticated caller asks for a signed response: the plane signs it.
 			signed := ask("alice")
 			signed.RequestNonce = "ZTJlLW5vbmNlLTE2LWJ5dGVz"

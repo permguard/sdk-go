@@ -27,8 +27,8 @@ func TestHTTPTransportServesNativePDPContract(t *testing.T) {
 			if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
 				t.Errorf("decode request: %v", err)
 			}
-			if payload.Zone != "acme" || payload.Ledger != "documents" {
-				t.Errorf("store = %s/%s", payload.Zone, payload.Ledger)
+			if payload.Tenant != tenantElsewhere || payload.Zone != "acme" || payload.Ledger != "documents" {
+				t.Errorf("store = %s/%s/%s", payload.Tenant, payload.Zone, payload.Ledger)
 			}
 			response.Header().Set("Content-Type", "application/json")
 			_, _ = response.Write([]byte(`{"decision":false,"request_id":"r1","context":{"policies":["policy-1"]}}`))
@@ -48,6 +48,7 @@ func TestHTTPTransportServesNativePDPContract(t *testing.T) {
 	defer client.Close()
 
 	decision, err := client.Evaluate(context.Background(), &EvaluateRequest{
+		Tenant:    tenantElsewhere,
 		Zone:      "acme",
 		Ledger:    "documents",
 		RequestID: "r1",

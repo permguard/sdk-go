@@ -58,6 +58,7 @@ func requestToProto(request *EvaluateRequest) (*pdpv1.EvaluateRequest, error) {
 	}
 
 	return &pdpv1.EvaluateRequest{
+		Tenant:              request.Tenant,
 		Zone:                request.Zone,
 		Ledger:              request.Ledger,
 		Profile:             present(request.Profile),

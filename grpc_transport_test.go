@@ -20,11 +20,18 @@ type testPDPServer struct {
 	testing *testing.T
 }
 
+// tenantElsewhere is a tenant other than `application`, which the requests of these tests name
+// beside their zone: it reaches the plane as written, on both transports.
+const tenantElsewhere = "0198f2aa-0000-7000-8000-000000000077"
+
 func (server *testPDPServer) Evaluate(
 	ctx context.Context,
 	request *pdpv1.EvaluateRequest,
 ) (*pdpv1.EvaluateResponse, error) {
 	server.assertMetadata(ctx)
+	if request.Ledger == "documents" && request.Tenant != tenantElsewhere {
+		server.testing.Errorf("the tenant = %q, want %q", request.Tenant, tenantElsewhere)
+	}
 	if request.Ledger == "bad" {
 		_ = grpc.SetTrailer(ctx, metadata.Pairs(
 			grpcErrorClass, "validation",
@@ -99,7 +106,7 @@ func TestGRPCTransportServesNativePDPContract(t *testing.T) {
 	defer client.Close()
 
 	decision, err := client.Evaluate(context.Background(), &EvaluateRequest{
-		Zone: "acme", Ledger: "documents", RequestID: "r1",
+		Tenant: tenantElsewhere, Zone: "acme", Ledger: "documents", RequestID: "r1",
 	})
 	if err != nil {
 		t.Fatalf("evaluate: %v", err)
@@ -109,7 +116,7 @@ func TestGRPCTransportServesNativePDPContract(t *testing.T) {
 	}
 
 	batch, err := client.EvaluateMany(context.Background(), &EvaluateRequest{
-		Zone: "acme", Ledger: "documents", Evaluations: []Evaluation{{}, {}},
+		Tenant: tenantElsewhere, Zone: "acme", Ledger: "documents", Evaluations: []Evaluation{{}, {}},
 	})
 	if err != nil {
 		t.Fatalf("evaluate many: %v", err)
