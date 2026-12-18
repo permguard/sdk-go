@@ -26,6 +26,9 @@ pinned="$(tr -d '[:space:]' < "$root/PERMGUARD_CONTRACT")"
 work="${1:-$(mktemp -d)}"
 work="$(mkdir -p "$work" && cd "$work" && pwd)"
 mkdir -p "$work/bin" "$work/ws" "$work/app" "$work/home"
+# The CLI keeps its tokens under HOME, so HOME moves into the work directory. rustup and cargo find
+# their toolchains under the old one unless told: they keep it.
+export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 export HOME="$work/home"
 
 if [[ -n "${E2E_PERMGUARD_BIN:-}" ]]; then
