@@ -14,12 +14,22 @@ import (
 )
 
 func main() {
+	// A development data plane answers in the clear and without a credential; any other is named by
+	// its identifier, PERMGUARD_RESOURCE, and asked with the credential the environment names.
 	endpoint := os.Getenv("PERMGUARD_PDP_URL")
 	if endpoint == "" {
 		endpoint = "grpc://localhost:7443"
 	}
+	var options []permguard.Option
+	if resource := os.Getenv("PERMGUARD_RESOURCE"); resource != "" {
+		credentials, err := permguard.CredentialsFromEnv()
+		if err != nil {
+			log.Fatal(err)
+		}
+		options = append(options, permguard.WithResource(resource), permguard.WithCredentials(credentials))
+	}
 
-	client, err := permguard.NewClient(endpoint)
+	client, err := permguard.NewClient(endpoint, options...)
 	if err != nil {
 		log.Fatal(err)
 	}

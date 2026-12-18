@@ -126,7 +126,7 @@ func TestAnUnreachableDataPlaneIsTheSameRefusalOnBothTransports(t *testing.T) {
 		}
 		_, err = client.Evaluate(context.Background(), &EvaluateRequest{Zone: "acme", Ledger: "main"})
 		refusal := refusalOf(t, err)
-		if refusal.Class != ClassUnavailable || refusal.Code != CodeUnreachable {
+		if refusal.Class != ClassUnavailable || refusal.Code != CodeConnectFailed {
 			t.Fatalf("%s: unreachable refusal = %+v", endpoint, refusal)
 		}
 		_ = client.Close()
@@ -145,7 +145,7 @@ func TestAGRPCEndpointWithoutAPortAndASecondClose(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := client.transport.(*grpcTransport).connection.CanonicalTarget(); got != "dns:///"+target && got != "passthrough:///"+target {
+		if got := client.transport.(*grpcTransport).channel.CanonicalTarget(); got != "dns:///"+target && got != "passthrough:///"+target {
 			t.Fatalf("%s dials %s, not %s", endpoint, got, target)
 		}
 		if err := client.Close(); err != nil {
@@ -180,7 +180,7 @@ func TestContextValuesFollowTheServersRuleOnBothTransports(t *testing.T) {
 		}
 		// 2^53 passes the check: the call goes on, and fails only as unreachable.
 		for _, value := range []any{int64(1 << 53), int64(-(1 << 53)), uint64(1 << 53), 0.5} {
-			if refusal := refusalOf(t, ask(value)); refusal.Code != CodeUnreachable {
+			if refusal := refusalOf(t, ask(value)); refusal.Code != CodeConnectFailed {
 				t.Fatalf("%s: %v refused before sending: %+v", endpoint, value, refusal)
 			}
 		}
@@ -197,5 +197,73 @@ func TestContextValuesFollowTheServersRuleOnBothTransports(t *testing.T) {
 			}
 		}
 		_ = client.Close()
+	}
+}
+
+// misbehavingListener serves on loopback until its test ends, handing every connection it accepts
+// to serve.
+func misbehavingListener(t *testing.T, serve func(net.Conn)) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			connection, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go serve(connection)
+		}
+	}()
+	return listener.Addr().String()
+}
+
+// BUG-0284: a peer that accepts the connection and closes it, and a TLS call to a port that speaks
+// plaintext, never answer the call: the same refusal as a data plane that cannot be reached, on
+// both transports.
+func TestAPeerThatClosesOrSpeaksNoTLSIsTheSameRefusalOnBothTransports(t *testing.T) {
+	closing := misbehavingListener(t, func(connection net.Conn) { _ = connection.Close() })
+	plaintext := misbehavingListener(t, func(connection net.Conn) {
+		defer connection.Close()
+		_ = connection.SetDeadline(time.Now().Add(5 * time.Second))
+		_, _ = connection.Read(make([]byte, 4096))
+		_, _ = connection.Write([]byte("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+	})
+	for _, endpoint := range []string{
+		"http://" + closing, "grpc://" + closing,
+		"https://" + plaintext, "grpcs://" + plaintext,
+	} {
+		client, err := NewClient(endpoint, WithTimeout(5*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.Evaluate(context.Background(), &EvaluateRequest{Zone: "acme", Ledger: "main"})
+		refusal := refusalOf(t, err)
+		if refusal.Class != ClassUnavailable || refusal.Code != CodeConnectFailed {
+			t.Fatalf("%s: refusal = %+v", endpoint, refusal)
+		}
+		_ = client.Close()
+	}
+}
+
+// An answer that does not read as the contract's is malformed_response, class unavailable, as in
+// every Permguard SDK.
+func TestAnAnswerThatDoesNotReadIsAMalformedResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		_, _ = response.Write([]byte("not the contract's answer"))
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewClient(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	_, err = client.Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
+	var refusal *Refusal
+	if !errors.As(err, &refusal) || refusal.Class != ClassUnavailable || refusal.Code != CodeMalformedResponse {
+		t.Fatalf("a malformed answer: %v", err)
 	}
 }

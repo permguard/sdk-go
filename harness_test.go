@@ -1,0 +1,557 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+package permguard
+
+import (
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/sha512"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	pdpv1 "github.com/permguard/sdk-go/internal/grpc/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	grpccredentials "google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
+)
+
+// A test partition: a CA, a Platform Plane and an Authority Plane in one TLS server, and Data
+// Planes over HTTP and gRPC, TLS or mutual TLS, each checking what a Plane checks of a token and
+// its proof: the profile its listener takes, the DPoP proof with the replica's nonce, the key or
+// the certificate the token is bound to, and the audience.
+
+const (
+	testResource = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
+	testOrders   = "permguard://acme.com/global/eu-west-1/application/orders"
+)
+
+type testCA struct {
+	certificate *x509.Certificate
+	key         *ecdsa.PrivateKey
+	pool        *x509.CertPool
+	// file holds the CA's certificate, PEM, as WithCAFile reads it.
+	file string
+}
+
+func newTestCA(t *testing.T) *testCA {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "acme.com attestation CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate, _ := x509.ParseCertificate(der)
+	pool := x509.NewCertPool()
+	pool.AddCert(certificate)
+	file := filepath.Join(t.TempDir(), "ca.pem")
+	writeFile(t, file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644)
+	return &testCA{certificate: certificate, key: key, pool: pool, file: file}
+}
+
+// issue signs a certificate for `public`, naming `uri` when given, `localhost` and 127.0.0.1.
+func (ca *testCA) issue(t *testing.T, public crypto.PublicKey, uri string, notAfter time.Time) []byte {
+	t.Helper()
+	serial, _ := rand.Int(rand.Reader, big.NewInt(1<<62))
+	template := &x509.Certificate{
+		SerialNumber: serial, Subject: pkix.Name{CommonName: "workload"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: notAfter,
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
+		DNSNames:    []string{"localhost"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	if uri != "" {
+		parsed, _ := url.Parse(uri)
+		template.URIs = []*url.URL{parsed}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, ca.certificate, public, ca.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return der
+}
+
+// server is a TLS certificate for a server of the partition, naming `uri` when given.
+func (ca *testCA) server(t *testing.T, uri string) tls.Certificate {
+	t.Helper()
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	der := ca.issue(t, &key.PublicKey, uri, time.Now().Add(time.Hour))
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+// attestation writes an attestation of `uri` with a key of `signer` to files, the key's mode 0600.
+func (ca *testCA) attestation(t *testing.T, directory string, signer crypto.Signer, uri string, notAfter time.Time) (string, string) {
+	t.Helper()
+	der := ca.issue(t, signer.Public(), uri, notAfter)
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certFile, keyFile := filepath.Join(directory, "workload.pem"), filepath.Join(directory, "workload.key")
+	writeFile(t, certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644)
+	writeFile(t, keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}), 0o600)
+	return certFile, keyFile
+}
+
+func writeFile(t *testing.T, path string, content []byte, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path+".new", content, mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".new", path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newECKey(t *testing.T) crypto.Signer {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+// verifiedProof checks a DPoP proof as a Plane does and gives its claims and the thumbprint of its
+// key.
+func verifiedProof(proof, method, target, token string) (map[string]any, string, error) {
+	parts := strings.Split(proof, ".")
+	if len(parts) != 3 {
+		return nil, "", fmt.Errorf("not a compact JWS")
+	}
+	var header struct {
+		Typ string            `json:"typ"`
+		Alg string            `json:"alg"`
+		JWK map[string]string `json:"jwk"`
+	}
+	var claims map[string]any
+	headerBytes, _ := base64.RawURLEncoding.DecodeString(parts[0])
+	claimBytes, _ := base64.RawURLEncoding.DecodeString(parts[1])
+	signature, _ := base64.RawURLEncoding.DecodeString(parts[2])
+	if json.Unmarshal(headerBytes, &header) != nil || json.Unmarshal(claimBytes, &claims) != nil {
+		return nil, "", fmt.Errorf("does not read")
+	}
+	if header.Typ != proofType {
+		return nil, "", fmt.Errorf("typ %s", header.Typ)
+	}
+	signed := []byte(parts[0] + "." + parts[1])
+	decode := func(name string) []byte {
+		value, _ := base64.RawURLEncoding.DecodeString(header.JWK[name])
+		return value
+	}
+	var valid bool
+	switch header.Alg {
+	case "ES256", "ES384":
+		curve, digest := elliptic.P256(), sha256Of(signed)
+		if header.Alg == "ES384" {
+			sum := sha512.Sum384(signed)
+			curve, digest = elliptic.P384(), sum[:]
+		}
+		size := len(signature) / 2
+		public := &ecdsa.PublicKey{Curve: curve, X: new(big.Int).SetBytes(decode("x")), Y: new(big.Int).SetBytes(decode("y"))}
+		valid = ecdsa.Verify(public, digest, new(big.Int).SetBytes(signature[:size]), new(big.Int).SetBytes(signature[size:]))
+	case "EdDSA":
+		valid = ed25519.Verify(decode("x"), signed, signature)
+	case "PS256":
+		public := &rsa.PublicKey{N: new(big.Int).SetBytes(decode("n")), E: int(new(big.Int).SetBytes(decode("e")).Int64())}
+		valid = rsa.VerifyPSS(public, crypto.SHA256, sha256Of(signed), signature, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}) == nil
+	}
+	if !valid {
+		return nil, "", fmt.Errorf("the signature does not verify (%s)", header.Alg)
+	}
+	if claims["htm"] != method || claims["htu"] != target {
+		return nil, "", fmt.Errorf("htm %v htu %v", claims["htm"], claims["htu"])
+	}
+	if token != "" {
+		if claims["ath"] != b64(sha256Of([]byte(token))) {
+			return nil, "", fmt.Errorf("ath")
+		}
+	} else if _, present := claims["ath"]; present {
+		return nil, "", fmt.Errorf("ath at the token endpoint")
+	}
+	if iat, _ := claims["iat"].(float64); time.Since(time.Unix(int64(iat), 0)).Abs() > time.Minute {
+		return nil, "", fmt.Errorf("iat")
+	}
+	if jti, _ := claims["jti"].(string); len(jti) < 16 {
+		return nil, "", fmt.Errorf("jti")
+	}
+	jkt, _ := thumbprint(header.JWK)
+	return claims, jkt, nil
+}
+
+// testAuthority is a Platform Plane and an Authority Plane at one TLS listener that asks for a
+// client certificate without requiring one.
+type testAuthority struct {
+	t      *testing.T
+	ca     *testCA
+	server *httptest.Server
+	// regulated refuses a bearer ask, `invalid_dpop_proof`, as under `regulated`.
+	regulated bool
+	// audience overrides the token's `aud`, to give a token for another destination.
+	audience string
+	lifetime int64
+	issued   atomic.Int32
+	nonces   atomic.Int32
+	mu       sync.Mutex
+	asks     []url.Values
+}
+
+const testAccessKey, testSecretKey = "pgak_e2e", "pgsk_secret"
+
+func newTestAuthority(t *testing.T, ca *testCA) *testAuthority {
+	t.Helper()
+	authority := &testAuthority{t: t, ca: ca, lifetime: 600}
+	authority.server = httptest.NewUnstartedServer(http.HandlerFunc(authority.serve))
+	authority.server.TLS = &tls.Config{
+		Certificates: []tls.Certificate{ca.server(t, "")},
+		ClientAuth:   tls.RequestClientCert,
+	}
+	authority.server.StartTLS()
+	t.Cleanup(authority.server.Close)
+	return authority
+}
+
+func (a *testAuthority) document() []byte {
+	body := map[string]any{
+		"version": 1, "platform": "permguard://acme.com/global/eu-west-1/platform-plane",
+		"org": "acme.com", "partition": "global",
+		"authority": map[string]any{
+			"identifier": "permguard://acme.com/global/eu-west-1/authority-plane",
+			"url":        a.server.URL, "issuer": "https://issuer.acme.com",
+		},
+		"audit": map[string]any{
+			"identifier": "permguard://acme.com/global/eu-west-1/audit-plane",
+			"peer":       "https://audit.acme.internal:5445", "url": "https://audit.acme.com:9443", "history": []any{},
+		},
+		"inventory": map[string]any{
+			"identifier": "permguard://acme.com/global/eu-west-1/inventory-plane",
+			"peer":       "https://inventory.acme.internal:5445", "url": "https://inventory.acme.com:10443", "history": []any{},
+		},
+	}
+	encoded, _ := json.Marshal(body)
+	digest, err := platformDigest(encoded)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	body["digest"] = digest
+	encoded, _ = json.Marshal(body)
+	return encoded
+}
+
+func (a *testAuthority) serve(response http.ResponseWriter, request *http.Request) {
+	refuse := func(status int, code string) {
+		response.Header().Set("Content-Type", "application/json")
+		response.WriteHeader(status)
+		_, _ = fmt.Fprintf(response, `{"error":%q,"error_description":"refused by the test"}`, code)
+	}
+	switch request.URL.Path {
+	case platformPath:
+		_, _ = response.Write(a.document())
+		return
+	case tokenPath:
+	default:
+		http.NotFound(response, request)
+		return
+	}
+	_ = request.ParseForm()
+	a.mu.Lock()
+	a.asks = append(a.asks, request.PostForm)
+	a.mu.Unlock()
+	if request.PostForm.Get("grant_type") != "client_credentials" {
+		refuse(http.StatusBadRequest, "unsupported_grant_type")
+		return
+	}
+	confirmation := map[string]any{}
+	subject := ""
+	if proof := request.Header.Get("DPoP"); proof != "" {
+		claims, jkt, err := verifiedProof(proof, http.MethodPost, a.server.URL+tokenPath, "")
+		if err != nil {
+			a.t.Errorf("a proof at /token: %v", err)
+			refuse(http.StatusBadRequest, "invalid_dpop_proof")
+			return
+		}
+		if claims["nonce"] != "authority-nonce" {
+			a.nonces.Add(1)
+			response.Header().Set("DPoP-Nonce", "authority-nonce")
+			refuse(http.StatusBadRequest, "use_dpop_nonce")
+			return
+		}
+		confirmation["jkt"] = jkt
+	}
+	if certificates := request.TLS.PeerCertificates; len(certificates) > 0 {
+		if _, err := certificates[0].Verify(x509.VerifyOptions{Roots: a.ca.pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil ||
+			certificates[0].URIs[0].String() != request.PostForm.Get("client_id") {
+			refuse(http.StatusUnauthorized, "invalid_client")
+			return
+		}
+		subject = request.PostForm.Get("client_id")
+		if len(confirmation) == 0 {
+			sum := sha256.Sum256(certificates[0].Raw)
+			confirmation["x5t#S256"] = b64(sum[:])
+		}
+	} else {
+		user, password, ok := request.BasicAuth()
+		if !ok || user != testAccessKey || password != testSecretKey {
+			refuse(http.StatusUnauthorized, "invalid_client")
+			return
+		}
+		if a.regulated && len(confirmation) == 0 {
+			refuse(http.StatusBadRequest, "invalid_dpop_proof")
+			return
+		}
+		subject = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing"
+	}
+	audience := request.PostForm.Get("resource")
+	if a.audience != "" {
+		audience = a.audience
+	}
+	claims := map[string]any{"iss": "https://issuer.acme.com", "sub": subject, "aud": audience}
+	tokenType := "Bearer"
+	if len(confirmation) > 0 {
+		claims["cnf"] = confirmation
+		if _, bound := confirmation["jkt"]; bound {
+			tokenType = "DPoP"
+		}
+	}
+	header, _ := json.Marshal(map[string]string{"typ": "at+jwt", "alg": "EdDSA"})
+	payload, _ := json.Marshal(claims)
+	token := b64(header) + "." + b64(payload) + "." + b64([]byte(fmt.Sprintf("signature-%d", a.issued.Add(1))))
+	response.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(response).Encode(map[string]any{"access_token": token, "token_type": tokenType, "expires_in": a.lifetime})
+}
+
+// claimsOfToken reads the claims a token carries.
+func claimsOfToken(token string) map[string]any {
+	_, claims, _ := jwtParts(token)
+	return claims
+}
+
+// planeCheck is what a test Data Plane checks of a call, as a Plane does: the profile its listener
+// takes, the DPoP proof with the replica's nonce, the confirmation and the audience. It answers
+// the error code of a refusal, empty when the call is served.
+type planeCheck struct {
+	t     *testing.T
+	nonce string
+	mu    sync.Mutex
+	seen  []string
+}
+
+func (p *planeCheck) check(authorization, proof, method, target string, peerCertificates []*x509.Certificate) (string, string) {
+	scheme, token, _ := strings.Cut(authorization, " ")
+	claims := claimsOfToken(token)
+	if claims == nil {
+		return CodeUnauthenticated, ""
+	}
+	if claims["aud"] != testResource {
+		return CodeUnauthenticated, ""
+	}
+	confirmation, _ := claims["cnf"].(map[string]any)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case len(peerCertificates) > 0:
+		sum := sha256.Sum256(peerCertificates[0].Raw)
+		if scheme != "Bearer" || confirmation["x5t#S256"] != b64(sum[:]) || proof != "" {
+			return CodeUnauthenticated, ""
+		}
+		p.seen = append(p.seen, "certificate:"+b64(sum[:]))
+	case confirmation == nil:
+		if scheme != "Bearer" || proof != "" {
+			return CodeUnauthenticated, ""
+		}
+		p.seen = append(p.seen, "bearer")
+	default:
+		proved, jkt, err := verifiedProof(proof, method, target, token)
+		if scheme != "DPoP" || err != nil || confirmation["jkt"] != jkt {
+			p.t.Errorf("a DPoP call: %s %v", scheme, err)
+			return CodeInvalidDPoPProof, ""
+		}
+		if proved["nonce"] != p.nonce {
+			return CodeUseDPoPNonce, p.nonce
+		}
+		p.seen = append(p.seen, "dpop:"+jkt)
+	}
+	return "", ""
+}
+
+func (p *planeCheck) calls() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.seen...)
+}
+
+// testHTTPPlane is a Data Plane over HTTP, its listener asking for a certificate when `mutual`.
+func testHTTPPlane(t *testing.T, ca *testCA, mutual bool, uri string) (string, *planeCheck) {
+	t.Helper()
+	check := &planeCheck{t: t, nonce: "replica-nonce"}
+	var base string
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == configurationPath {
+			if request.Header.Get("Authorization") != "" {
+				t.Errorf("the discovery document was asked with a credential")
+			}
+			_, _ = response.Write([]byte(`{"interface":"permguard.api.pdp.native.v1"}`))
+			return
+		}
+		code, nonce := check.check(request.Header.Get("Authorization"), request.Header.Get("DPoP"),
+			request.Method, base+request.URL.Path, request.TLS.PeerCertificates)
+		if nonce != "" {
+			response.Header().Set("DPoP-Nonce", nonce)
+		}
+		if code != "" {
+			if code == CodeUseDPoPNonce {
+				response.Header().Set("WWW-Authenticate", `DPoP error="use_dpop_nonce"`)
+			}
+			response.WriteHeader(http.StatusUnauthorized)
+			_, _ = fmt.Fprintf(response, `{"code":%q,"message":"refused by the test"}`, code)
+			return
+		}
+		_, _ = response.Write([]byte(`{"decision":true}`))
+	}))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{ca.server(t, uri)}}
+	if mutual {
+		server.TLS.ClientAuth = tls.RequireAnyClientCert
+	}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	base = server.URL
+	return server.URL, check
+}
+
+// testGRPCPlane is a Data Plane over gRPC, its listener asking for a certificate when `mutual`.
+func testGRPCPlane(t *testing.T, ca *testCA, mutual bool) (string, *planeCheck) {
+	t.Helper()
+	check := &planeCheck{t: t, nonce: "replica-nonce"}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := &tls.Config{Certificates: []tls.Certificate{ca.server(t, "")}}
+	if mutual {
+		config.ClientAuth = tls.RequireAnyClientCert
+	}
+	address := listener.Addr().String()
+	server := grpc.NewServer(grpc.Creds(grpccredentials.NewTLS(config)),
+		grpc.UnaryInterceptor(func(ctx context.Context, request any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+			held, _ := metadata.FromIncomingContext(ctx)
+			first := func(key string) string {
+				if values := held.Get(key); len(values) > 0 {
+					return values[0]
+				}
+				return ""
+			}
+			if info.FullMethod == pdpv1.PolicyDecisionPoint_GetConfiguration_FullMethodName {
+				if first("authorization") != "" {
+					t.Errorf("the discovery document was asked with a credential")
+				}
+				return handler(ctx, request)
+			}
+			var certificates []*x509.Certificate
+			if reached, ok := peer.FromContext(ctx); ok {
+				if info, ok := reached.AuthInfo.(grpccredentials.TLSInfo); ok {
+					certificates = info.State.PeerCertificates
+				}
+			}
+			code, nonce := check.check(first("authorization"), first("dpop"), "POST",
+				"https://"+address+info.FullMethod, certificates)
+			if nonce != "" {
+				_ = grpc.SetTrailer(ctx, metadata.Pairs(grpcDPoPNonce, nonce))
+			}
+			if code != "" {
+				_ = grpc.SetTrailer(ctx, metadata.Pairs(grpcErrorCode, code))
+				return nil, status.Error(codes.Unauthenticated, "refused by the test")
+			}
+			return handler(ctx, request)
+		}))
+	pdpv1.RegisterPolicyDecisionPointServer(server, &permittingPDP{})
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+	return "grpcs://" + address, check
+}
+
+// testPlanes are a Data Plane over each transport.
+var testPlanes = map[string]func(*testing.T, *testCA, bool) (string, *planeCheck){
+	"HTTP": func(t *testing.T, ca *testCA, mutual bool) (string, *planeCheck) {
+		return testHTTPPlane(t, ca, mutual, "")
+	},
+	"gRPC": testGRPCPlane,
+}
+
+type permittingPDP struct{}
+
+func (permittingPDP) Evaluate(context.Context, *pdpv1.EvaluateRequest) (*pdpv1.EvaluateResponse, error) {
+	return &pdpv1.EvaluateResponse{Decision: true}, nil
+}
+
+func (permittingPDP) EvaluateMany(context.Context, *pdpv1.EvaluateRequest) (*pdpv1.EvaluateResponse, error) {
+	return &pdpv1.EvaluateResponse{Decision: true}, nil
+}
+
+func (permittingPDP) GetConfiguration(context.Context, *pdpv1.GetConfigurationRequest) (*pdpv1.GetConfigurationResponse, error) {
+	return &pdpv1.GetConfigurationResponse{Interface: "permguard.api.pdp.native.v1"}, nil
+}
+
+// keyFile writes an access key's file, mode 0600.
+func keyFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "billing.key")
+	writeFile(t, path, []byte("access_key: "+testAccessKey+"\nsecret_key: "+testSecretKey+"\n"), 0o600)
+	return path
+}
+
+// clientOf is a client of `endpoint` with `credentials`, trusting the test CA.
+func clientOf(t *testing.T, ca *testCA, authority *testAuthority, endpoint string, credentials *Credentials, more ...Option) *Client {
+	t.Helper()
+	options := append([]Option{
+		WithCAFile(ca.file),
+		WithResource(testResource), WithCredentials(credentials), WithPlatformEndpoint(authority.server.URL),
+	}, more...)
+	client, err := NewClient(endpoint, options...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+func permitted(t *testing.T, client *Client) {
+	t.Helper()
+	response, err := client.Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
+	if err != nil || !response.Decision {
+		t.Fatalf("evaluate: %+v %v", response, err)
+	}
+}

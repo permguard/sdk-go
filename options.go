@@ -5,22 +5,26 @@ package permguard
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
-	"net/http"
+	"fmt"
+	"os"
 	"time"
 )
 
 const defaultTimeout = 5 * time.Second
 
 type clientOptions struct {
-	timeout    time.Duration
-	httpClient *http.Client
-	tlsConfig  *tls.Config
-	headers    http.Header
+	timeout          time.Duration
+	tlsConfig        *tls.Config
+	credentials      *Credentials
+	resource         string
+	platformEndpoint string
+	expectIdentifier bool
 }
 
 func defaultClientOptions() clientOptions {
-	return clientOptions{timeout: defaultTimeout, headers: make(http.Header)}
+	return clientOptions{timeout: defaultTimeout}
 }
 
 // Option configures a Client.
@@ -38,35 +42,61 @@ func WithTimeout(timeout time.Duration) Option {
 	}
 }
 
-// WithHTTPClient supplies the HTTP client used by HTTP and HTTPS endpoints.
-func WithHTTPClient(client *http.Client) Option {
+// WithCAFile names a PEM file of the authorities every server's certificate is checked against,
+// over https:// and grpcs://: the data plane, the Platform Plane and the Authority Plane, each by
+// its DNS name. The file is read when the client is built; without it, the system's authorities.
+func WithCAFile(path string) Option {
 	return func(options *clientOptions) error {
-		if client == nil {
-			return errors.New("HTTP client cannot be nil")
+		pem, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read the CA file: %w", err)
 		}
-		options.httpClient = client
+		authorities := x509.NewCertPool()
+		if !authorities.AppendCertsFromPEM(pem) {
+			return fmt.Errorf("the CA file %s holds no PEM certificate", path)
+		}
+		options.tlsConfig = &tls.Config{RootCAs: authorities, MinVersion: tls.VersionTLS12}
 		return nil
 	}
 }
 
-// WithTLSConfig supplies TLS settings for HTTPS and gRPCS endpoints.
-func WithTLSConfig(config *tls.Config) Option {
+// WithCredentials sets the client's credential: an access key or an attestation, whose tokens the
+// client gets toward the resource (WithResource) and renews before they expire, or a token
+// obtained elsewhere, sent as it is. Without one, a call carries no credential.
+func WithCredentials(credentials *Credentials) Option {
 	return func(options *clientOptions) error {
-		if config == nil {
-			return errors.New("TLS config cannot be nil")
+		if credentials == nil {
+			return errors.New("credentials cannot be nil")
 		}
-		options.tlsConfig = config.Clone()
+		options.credentials = credentials
 		return nil
 	}
 }
 
-// WithHeader adds static HTTP headers or gRPC metadata to every request.
-func WithHeader(name, value string) Option {
+// WithResource names the data plane the client asks, by its identifier,
+// `permguard://{org}/{partition}/{region}/data-plane/{name}`: the destination its tokens are asked
+// for, given by the caller and never taken from what the server says.
+func WithResource(identifier string) Option {
 	return func(options *clientOptions) error {
-		if name == "" {
-			return errors.New("header name cannot be empty")
-		}
-		options.headers.Add(name, value)
+		options.resource = identifier
+		return nil
+	}
+}
+
+// WithPlatformEndpoint names where the Platform Plane is reached, an https address: where the
+// client reads the Authority Plane its tokens come from. PERMGUARD_PLATFORM_ENDPOINT when not given.
+func WithPlatformEndpoint(endpoint string) Option {
+	return func(options *clientOptions) error {
+		options.platformEndpoint = endpoint
+		return nil
+	}
+}
+
+// WithExpectIdentifier requires the data plane's certificate to name the resource (WithResource)
+// as its URI SAN: a decision then provably comes from that data plane, whatever its DNS name.
+func WithExpectIdentifier() Option {
+	return func(options *clientOptions) error {
+		options.expectIdentifier = true
 		return nil
 	}
 }
