@@ -62,6 +62,13 @@ type testCA struct {
 
 func newTestCA(t *testing.T) *testCA {
 	t.Helper()
+	return newConstrainedTestCA(t, nil)
+}
+
+// newConstrainedTestCA is a test CA whose template `constrain` changes first, when given: the
+// name constraints it states.
+func newConstrainedTestCA(t *testing.T, constrain func(*x509.Certificate)) *testCA {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -70,6 +77,9 @@ func newTestCA(t *testing.T) *testCA {
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "acme.com attestation CA"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	if constrain != nil {
+		constrain(template)
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {

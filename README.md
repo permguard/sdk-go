@@ -197,6 +197,9 @@ A data plane listens on `7443` by default, so name its port.
 | `WithExpectIdentifier` | the data plane's certificate must name `resource` as its one URI SAN, else `identity_mismatch` before anything is sent   |
 | `WithTimeout`          | the timeout of every call, five seconds by default, or the context's deadline when sooner                                |
 
+`WithCAFile` refuses, with `usage` before any connection, a file holding a certificate that does not read or an authority whose name constraints state a URI subtree, permitted or excluded.
+TLS clients cannot verify a certificate under a URI subtree, so limit the CA with a DNS subtree instead, `nameConstraints=critical,permitted;DNS:<domain>`, as the server asks of an attestation CA.
+
 `client.GetConfiguration(ctx)` reads the data plane's discovery document, which asks no credential.
 The client keeps its connections and its gRPC channel: create it once, and call `Close` when it is no longer needed; a second `Close` is no error.
 

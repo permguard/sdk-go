@@ -13,6 +13,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"os"
@@ -379,6 +380,50 @@ func TestAClientThatGetsTokensNamesItsResourceAndItsPlatformPlane(t *testing.T) 
 	writeFile(t, empty, []byte("no certificate"), 0o644)
 	if _, err := NewClient("https://dp-01.billing.acme.internal:7443", WithCAFile(empty)); err == nil {
 		t.Error("a CA file without a certificate")
+	}
+}
+
+// Attestation, 1. Create the CA (D-1141): a CA file holding an authority that constrains URI
+// names, permitted or excluded, is refused before any connection, naming the file and the DNS
+// form; a CA constrained to DNS names is trusted as any other, and a call goes through it.
+func TestACAFileThatConstrainsURINamesIsRefused(t *testing.T) {
+	for name, constrain := range map[string]func(*x509.Certificate){
+		"permitted": func(ca *x509.Certificate) { ca.PermittedURIDomains = []string{"acme.com"} },
+		"excluded":  func(ca *x509.Certificate) { ca.ExcludedURIDomains = []string{"evil.example"} },
+	} {
+		ca := newConstrainedTestCA(t, constrain)
+		_, err := NewClient("https://localhost:7443", WithCAFile(ca.file))
+		if refusalCode(err) != CodeUsage {
+			t.Fatalf("%s: a CA constraining URI names: %v", name, err)
+		}
+		for _, says := range []string{ca.file, "constrains URI names", "DNS:<domain>"} {
+			if !strings.Contains(err.Error(), says) {
+				t.Errorf("%s: the refusal does not say %q: %v", name, says, err)
+			}
+		}
+	}
+	ca := newConstrainedTestCA(t, func(ca *x509.Certificate) {
+		ca.PermittedDNSDomainsCritical = true
+		ca.PermittedDNSDomains = []string{"localhost"}
+	})
+	credentials, err := CredentialsFromToken("eyJ0eXAiOiJhdCtqd3QifQ.eyJhdWQiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2RhdGEtcGxhbmUvYmlsbGluZy1kcC0wMSJ9.c2ln")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The listener's certificate names `localhost`, inside the DNS subtree, and the data plane's
+	// identifier as its URI SAN, which a DNS subtree leaves alone: proved with WithExpectIdentifier.
+	endpoint, _ := testHTTPPlane(t, ca, false, testResource)
+	client, err := NewClient(strings.Replace(endpoint, "127.0.0.1", "localhost", 1), WithCAFile(ca.file),
+		WithResource(testResource), WithExpectIdentifier(), WithCredentials(credentials))
+	if err != nil {
+		t.Fatalf("a CA constrained to DNS names: %v", err)
+	}
+	defer client.Close()
+	permitted(t, client)
+	bad := filepath.Join(t.TempDir(), "bad.pem")
+	writeFile(t, bad, []byte("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"), 0o644)
+	if _, err := NewClient("https://localhost:7443", WithCAFile(bad)); refusalCode(err) != CodeUsage {
+		t.Errorf("a CA file holding a certificate that does not read: %v", err)
 	}
 }
 

@@ -6,6 +6,7 @@ package permguard
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -45,19 +46,55 @@ func WithTimeout(timeout time.Duration) Option {
 // WithCAFile names a PEM file of the authorities every server's certificate is checked against,
 // over https:// and grpcs://: the data plane, the Platform Plane and the Authority Plane, each by
 // its DNS name. The file is read when the client is built; without it, the system's authorities.
+// Every certificate it holds must read, and an authority that constrains URI names is refused,
+// naming the DNS form to use: a TLS client refuses every certificate with a URI SAN under a URI
+// subtree, so no Plane serving its attestation could be reached.
 func WithCAFile(path string) Option {
 	return func(options *clientOptions) error {
-		pem, err := os.ReadFile(path)
+		text, err := os.ReadFile(path)
 		if err != nil {
 			return fmt.Errorf("read the CA file: %w", err)
 		}
 		authorities := x509.NewCertPool()
-		if !authorities.AppendCertsFromPEM(pem) {
+		count := 0
+		for rest := text; ; {
+			var block *pem.Block
+			block, rest = pem.Decode(rest)
+			if block == nil {
+				break
+			}
+			if block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
+				continue
+			}
+			certificate, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				return usage(fmt.Sprintf("the CA file %s holds a certificate that does not read: %v", path, err))
+			}
+			if err := checkNoURISubtree(certificate); err != nil {
+				return usage(fmt.Sprintf("the CA file %s: %v", path, err))
+			}
+			authorities.AddCert(certificate)
+			count++
+		}
+		if count == 0 {
 			return fmt.Errorf("the CA file %s holds no PEM certificate", path)
 		}
 		options.tlsConfig = &tls.Config{RootCAs: authorities, MinVersion: tls.VersionTLS12}
 		return nil
 	}
+}
+
+// checkNoURISubtree refuses a certificate whose name constraints state a URI subtree, permitted
+// or excluded (`req1-iam-community.md` Attestation, 1. Create the CA, as the server's own check):
+// never stripped, never skipped.
+func checkNoURISubtree(certificate *x509.Certificate) error {
+	if len(certificate.PermittedURIDomains) == 0 && len(certificate.ExcludedURIDomains) == 0 {
+		return nil
+	}
+	return fmt.Errorf("`%s` constrains URI names, which TLS clients cannot verify: every "+
+		"certificate with a URI SAN under it is refused, so no Plane serving its attestation could "+
+		"be reached; limit the CA with a DNS subtree, `nameConstraints=critical,permitted;DNS:<domain>`",
+		certificate.Subject)
 }
 
 // WithCredentials sets the client's credential: an access key or an attestation, whose tokens the
