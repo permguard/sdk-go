@@ -4,6 +4,7 @@
 package permguard
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -81,7 +82,7 @@ func newProofKey(signer crypto.Signer) (*proofKey, error) {
 	default:
 		return nil, errors.New("the key is none a proof is signed with: EC P-256, P-384, Ed25519 or RSA")
 	}
-	key.jkt = thumbprint(key.jwk)
+	key.jkt, _ = thumbprint(key.jwk)
 	return key, nil
 }
 
@@ -95,16 +96,19 @@ func generatedProofKey() (*proofKey, error) {
 	return newProofKey(private)
 }
 
-// thumbprint is the RFC 7638 thumbprint of a JWK: its required members, in order, without spaces.
-func thumbprint(jwk map[string]string) string {
+// thumbprint is the RFC 7638 thumbprint of a JWK: its required members, in order, without spaces;
+// false for a key type a proof is never signed with, a symmetric key among them.
+func thumbprint(jwk map[string]string) (string, bool) {
 	var members []string
 	switch jwk["kty"] {
 	case "EC":
 		members = []string{"crv", "kty", "x", "y"}
 	case "OKP":
 		members = []string{"crv", "kty", "x"}
-	default:
+	case "RSA":
 		members = []string{"e", "kty", "n"}
+	default:
+		return "", false
 	}
 	parts := make([]string, 0, len(members))
 	for _, name := range members {
@@ -112,7 +116,35 @@ func thumbprint(jwk map[string]string) string {
 		parts = append(parts, fmt.Sprintf("%q:%s", name, value))
 	}
 	sum := sha256.Sum256([]byte("{" + strings.Join(parts, ",") + "}"))
-	return b64(sum[:])
+	return b64(sum[:]), true
+}
+
+// proofJWK is a public JWK as a proof's header carries it: `kty` first, then the members of its
+// type in the order RFC 7518 lists them.
+type proofJWK struct {
+	Kty string `json:"kty"`
+	Crv string `json:"crv,omitempty"`
+	X   string `json:"x,omitempty"`
+	Y   string `json:"y,omitempty"`
+	N   string `json:"n,omitempty"`
+	E   string `json:"e,omitempty"`
+}
+
+// proofHeader and proofClaims are a proof's header and claims, in the order of the specification's
+// example, so an Ed25519 or RSASSA-PKCS1-v1_5 proof is the DPoP vectors' to the byte.
+type proofHeader struct {
+	Typ string   `json:"typ"`
+	Alg string   `json:"alg"`
+	JWK proofJWK `json:"jwk"`
+}
+
+type proofClaims struct {
+	JTI   string `json:"jti"`
+	HTM   string `json:"htm"`
+	HTU   string `json:"htu"`
+	IAT   int64  `json:"iat"`
+	Nonce string `json:"nonce,omitempty"`
+	ATH   string `json:"ath,omitempty"`
 }
 
 // proof is a proof of a request of `method` to `url`, beside `token` when there is one, carrying
@@ -122,22 +154,25 @@ func (k *proofKey) proof(method, url, token, nonce string, now time.Time) (strin
 	if _, err := rand.Read(jti); err != nil {
 		return "", fmt.Errorf("the system's random source refused: %w", err)
 	}
+	return k.proofWithJTI(b64(jti), method, url, token, nonce, now)
+}
+
+// proofWithJTI is the proof of `proof` with its `jti` given: what the DPoP vectors fix.
+func (k *proofKey) proofWithJTI(jti, method, url, token, nonce string, now time.Time) (string, error) {
 	if cut := strings.IndexAny(url, "?#"); cut >= 0 {
 		url = url[:cut]
 	}
-	claims := map[string]any{"jti": b64(jti), "htm": method, "htu": url, "iat": now.Unix()}
+	claims := proofClaims{JTI: jti, HTM: method, HTU: url, IAT: now.Unix(), Nonce: nonce}
 	if token != "" {
 		sum := sha256.Sum256([]byte(token))
-		claims["ath"] = b64(sum[:])
+		claims.ATH = b64(sum[:])
 	}
-	if nonce != "" {
-		claims["nonce"] = nonce
-	}
-	header, err := json.Marshal(map[string]any{"typ": proofType, "alg": k.alg, "jwk": k.jwk})
+	jwk := proofJWK{Kty: k.jwk["kty"], Crv: k.jwk["crv"], X: k.jwk["x"], Y: k.jwk["y"], N: k.jwk["n"], E: k.jwk["e"]}
+	header, err := compactJSON(proofHeader{Typ: proofType, Alg: k.alg, JWK: jwk})
 	if err != nil {
 		return "", err
 	}
-	payload, err := json.Marshal(claims)
+	payload, err := compactJSON(claims)
 	if err != nil {
 		return "", err
 	}
@@ -147,6 +182,17 @@ func (k *proofKey) proof(method, url, token, nonce string, now time.Time) (strin
 		return "", fmt.Errorf("the proof could not be signed: %w", err)
 	}
 	return signing + "." + b64(signature), nil
+}
+
+// compactJSON is `value` as JSON without spaces, `<`, `>` and `&` written as they are.
+func compactJSON(value any) ([]byte, error) {
+	var written bytes.Buffer
+	encoder := json.NewEncoder(&written)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(written.Bytes(), []byte("\n")), nil
 }
 
 // sign signs as JWS asks of the key's algorithm: ECDSA as `r ‖ s`, RSA as PSS.

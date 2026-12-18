@@ -127,3 +127,35 @@ func TestHTTPFallbackAndEndpointValidationMatchSharedContract(t *testing.T) {
 		t.Fatal("endpoint with embedded credentials was accepted")
 	}
 }
+
+// An HTTP endpoint may name the path a gateway serves the data plane under: every call goes below
+// it, its trailing `/` left out. A gRPC endpoint names none.
+func TestAnHTTPEndpointPathIsWhereItsCallsGo(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/billing"+evaluationPath {
+			http.NotFound(response, request)
+			return
+		}
+		response.Header().Set("Content-Type", "application/json")
+		_, _ = response.Write([]byte(`{"decision":true,"request_id":"r1","context":{}}`))
+	}))
+	defer server.Close()
+
+	client, err := NewClient(server.URL + "/billing/")
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	defer client.Close()
+	decision, err := client.Evaluate(context.Background(), &EvaluateRequest{
+		Tenant: tenantElsewhere, Zone: "acme", Ledger: "documents", RequestID: "r1",
+	})
+	if err != nil || !decision.Decision {
+		t.Fatalf("evaluate below the path: %v", err)
+	}
+	if _, err := NewClient("grpc://127.0.0.1:7443/billing"); err == nil {
+		t.Fatal("a gRPC endpoint with a path was accepted")
+	}
+	if _, err := NewClient("https://127.0.0.1:7443/billing?x=1"); err == nil {
+		t.Fatal("an endpoint with a query was accepted")
+	}
+}

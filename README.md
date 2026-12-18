@@ -183,6 +183,7 @@ Each evaluation inherits what it does not set from the request.
 | `grpcs://` | `permguard.data.v1.PolicyDecisionPoint` on TLS                |
 
 An endpoint without a port uses the one its scheme implies, as the Permguard command line does: `443` over TLS, `80` in plaintext.
+An `http://` or `https://` endpoint may also name a path, where a gateway serves the data plane: `https://gateway.acme.example/billing` sends every call below `/billing`, and its DPoP proofs name that URL; a `grpc://` or `grpcs://` endpoint names none.
 A data plane listens on `7443` by default, so name its port.
 
 `NewClient` takes options after the endpoint:
@@ -229,6 +230,7 @@ The token takes the profile of the listener the client reached, which its TLS ha
 | Token               | a bearer                                                            | refused, `tls_client_certificate_required`                        |
 
 A DPoP proof carries the nonce its connection's replica gave: refused `use_dpop_nonce`, the call is signed again with the new nonce and sent once more on the same connection, and a second refusal is the answer.
+Its proofs follow Permguard's DPoP vectors, in [testdata/contracts](testdata/contracts): an EC P-256 or P-384 key signs `ES256` or `ES384`, an Ed25519 key `EdDSA`, an RSA key `PS256`.
 A token the Authority Plane gives is held only when it is the one asked: its type, its confirmation, its audience, the resource, and its issuer, the one the Platform Plane publishes; anything else is refused `unauthenticated` and never sent.
 A credential is sent only over `https://` or `grpcs://`.
 The client trusts a server by its DNS name; `WithExpectIdentifier` also requires the data plane's certificate to name the resource as its URI SAN, on every connection, HTTP and gRPC, so a decision provably comes from that data plane: any other server is refused in the handshake, class `conflict`, code `identity_mismatch`, before a token is asked or a request sent.
@@ -255,7 +257,7 @@ A resource or a selector with another profile than `native`, with none where a z
 This major version implements `permguard.api.pdp.native.v1`.
 Compatibility is tied to that versioned interface, not to a server minor version.
 
-The contract this release carries is the one of the Permguard [PERMGUARD_CONTRACT](PERMGUARD_CONTRACT) names, a release tag or, until the iteration's release, a commit: its `pdp.proto`, in `proto/v1`, and its shared vectors of identifiers and selectors and its registry of stable codes, in `testdata/contracts`.
+The contract this release carries is the one of the Permguard [PERMGUARD_CONTRACT](PERMGUARD_CONTRACT) names, a release tag or, until the iteration's release, a commit: its `pdp.proto`, in `proto/v1`, and its shared vectors of identifiers, selectors and DPoP proofs and its registry of stable codes, in `testdata/contracts`.
 CI fails when a copy differs from it, and runs the end-to-end tests against that Permguard's data plane, over HTTP on TLS and gRPC on mutual TLS, with a certificate and with an access key.
 An answer that does not read as the contract's, the data plane's, the Platform Plane's document or the Authority Plane's token answer, is refused `malformed_response`, class `unavailable`.
 It covers the decision interface: a request may ask for a signed response with `RequestNonce`, and the answer carries the plane's `Attestation` and each decision's `Context.Evidence`; the discovery document carries the version, lifecycle, limits and response signing.

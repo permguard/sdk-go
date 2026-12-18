@@ -209,7 +209,8 @@ func verifiedProof(proof, method, target, token string) (map[string]any, string,
 	if jti, _ := claims["jti"].(string); len(jti) < 16 {
 		return nil, "", fmt.Errorf("jti")
 	}
-	return claims, thumbprint(header.JWK), nil
+	jkt, _ := thumbprint(header.JWK)
+	return claims, jkt, nil
 }
 
 // testAuthority is a Platform Plane and an Authority Plane at one TLS listener that asks for a

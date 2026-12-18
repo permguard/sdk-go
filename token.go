@@ -35,6 +35,10 @@ import (
 
 const tokenPath = "/authority/v1/token"
 
+// tokenURL is the Authority Plane's token endpoint at `address`: the URL a token request's DPoP
+// proof names.
+func tokenURL(address string) string { return strings.TrimRight(address, "/") + tokenPath }
+
 // maxTokenLifetime bounds the `expires_in` a token answer may give, in seconds: a day, far above
 // any token's life (an hour at most for a person, ten minutes for a workload).
 const maxTokenLifetime = 24 * 60 * 60
@@ -264,7 +268,7 @@ func (s *tokenSource) obtain(ctx context.Context, resource string, asked profile
 		return issued{}, usage(fmt.Sprintf("the Authority Plane's address `%s` is no https address", authority.url))
 	}
 	form := url.Values{"grant_type": {"client_credentials"}, "resource": {resource}}
-	request, err := newRequest(http.MethodPost, strings.TrimRight(authority.url, "/")+tokenPath,
+	request, err := newRequest(http.MethodPost, tokenURL(authority.url),
 		"application/x-www-form-urlencoded", nil)
 	if err != nil {
 		return issued{}, usage(err.Error())

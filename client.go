@@ -54,13 +54,15 @@ func NewClient(endpoint string, supplied ...Option) (*Client, error) {
 	if parsed.User != nil {
 		return nil, fmt.Errorf("parse Permguard endpoint: embedded credentials are not allowed")
 	}
-	if parsed.Path != "" && parsed.Path != "/" {
-		return nil, fmt.Errorf("parse Permguard endpoint: a path is not allowed")
-	}
 	if parsed.RawQuery != "" || parsed.Fragment != "" {
 		return nil, fmt.Errorf("parse Permguard endpoint: a query or a fragment is not allowed")
 	}
 	parsed.Scheme = strings.ToLower(parsed.Scheme)
+	// An HTTP endpoint may name the path a gateway serves the data plane under; a gRPC service's
+	// path is its own, so a gRPC endpoint names none.
+	if (parsed.Scheme == "grpc" || parsed.Scheme == "grpcs") && strings.TrimRight(parsed.Path, "/") != "" {
+		return nil, fmt.Errorf("parse Permguard endpoint: a gRPC endpoint names no path")
+	}
 	secure := parsed.Scheme == "https" || parsed.Scheme == "grpcs"
 
 	base := tlsBase{config: options.tlsConfig}

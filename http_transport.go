@@ -34,12 +34,22 @@ type httpTransport struct {
 func newHTTPTransport(endpoint *url.URL, tls tlsBase, auth authorizer) *httpTransport {
 	return &httpTransport{
 		endpoint: endpoint,
-		base:     strings.TrimRight(endpoint.Scheme+"://"+endpoint.Host, "/"),
+		base:     httpBase(endpoint),
 		address:  hostPort(endpoint),
 		tls:      tls,
 		auth:     auth,
 	}
 }
+
+// httpBase is where an HTTP endpoint's calls go: its scheme, its host and port, and its path,
+// written without a trailing `/`.
+func httpBase(endpoint *url.URL) string {
+	return endpoint.Scheme + "://" + endpoint.Host + strings.TrimRight(endpoint.EscapedPath(), "/")
+}
+
+// httpURL is the URL of an HTTP call, the one its DPoP proof's `htu` names: the endpoint's base,
+// then the operation's path.
+func httpURL(base, path string) string { return base + path }
 
 func (transport *httpTransport) evaluate(
 	ctx context.Context,
@@ -92,7 +102,7 @@ func (transport *httpTransport) call(
 	if !credential {
 		auth = nil
 	}
-	request, err := newRequest(method, transport.base+path, "application/json", body)
+	request, err := newRequest(method, httpURL(transport.base, path), "application/json", body)
 	if err != nil {
 		conn.close()
 		return fmt.Errorf("create Permguard HTTP request: %w", err)
@@ -103,7 +113,7 @@ func (transport *httpTransport) call(
 		proved := false
 		if auth != nil {
 			var headers [][2]string
-			headers, proved, err = auth.headers(ctx, conn.listener, transport.address, conn.shown, method, transport.base+path, conn.nonce)
+			headers, proved, err = auth.headers(ctx, conn.listener, transport.address, conn.shown, method, httpURL(transport.base, path), conn.nonce)
 			if err != nil {
 				transport.put(conn)
 				return err

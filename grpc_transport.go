@@ -321,6 +321,10 @@ func (s *showingTLS) Clone() credentials.TransportCredentials {
 
 func (s *showingTLS) OverrideServerName(string) error { return nil }
 
+// grpcURL is the URL a gRPC call's DPoP proof names, the Planes' gRPC profile of RFC 9449:
+// `https://<host>:<port>/<service>/<method>`, on TLS whatever the endpoint's scheme says.
+func grpcURL(address, method string) string { return "https://" + address + method }
+
 // perCall is the credential of each call: the token toward the data plane for the connection the
 // call goes on, and toward a TLS listener its DPoP proof, whose `htu` is
 // `https://<host>:<port>/<service>/<method>`.
@@ -336,7 +340,7 @@ func (p *perCall) GetRequestMetadata(ctx context.Context, _ ...string) (map[stri
 		return nil, status.Error(codes.Unauthenticated, "the connection was made without the client's TLS")
 	}
 	headers, proved, err := p.transport.auth.headers(ctx, held.listener, p.transport.address, held.shown, "POST",
-		"https://"+p.transport.address+info.Method, held.heldNonce())
+		grpcURL(p.transport.address, info.Method), held.heldNonce())
 	state, _ := ctx.Value(callStateKey{}).(*callState)
 	if err != nil {
 		if state != nil {
