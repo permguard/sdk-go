@@ -28,6 +28,9 @@ const (
 	KindHost           Kind = "host"
 	KindApplication    Kind = "application"
 	KindTenantPlane    Kind = "tenant-plane"
+	// KindInfrastructureHost is an unfederated Host: named by its host_id, as a Host is, and
+	// admitted nowhere a Host is.
+	KindInfrastructureHost Kind = "infrastructure-host"
 )
 
 // The tenants Community holds; any other is a UUID.
@@ -66,6 +69,13 @@ var kinds = map[Kind]naming{
 	KindHost:           namedAlways,
 	KindApplication:    namedAlways,
 	KindTenantPlane:    namedNever,
+	// An unfederated Host.
+	KindInfrastructureHost: namedAlways,
+}
+
+// isHostKind says whether a kind is a Host's, federated or not: its name is its host_id, a UUID.
+func isHostKind(kind Kind) bool {
+	return kind == KindHost || kind == KindInfrastructureHost
 }
 
 var (
@@ -445,7 +455,7 @@ func identifierOf(text, org string, segments []string) (Identifier, error) {
 		if len(tail) != 1 || naming == namedNever {
 			return Identifier{}, invalidIdentifier(text, fmt.Sprintf("a `%s` takes no name", kind))
 		}
-		if !isName(tail[0]) || (kind == KindHost && !uuidPattern.MatchString(tail[0])) {
+		if !isName(tail[0]) || (isHostKind(kind) && !uuidPattern.MatchString(tail[0])) {
 			return Identifier{}, invalidIdentifier(text, fmt.Sprintf("`%s` is not a name of a `%s`", tail[0], kind))
 		}
 		identifier.name = tail[0]
