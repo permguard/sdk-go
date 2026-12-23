@@ -48,6 +48,15 @@ func refusedNaming(t *testing.T, what string, err error, says ...string) {
 	}
 }
 
+// refusedSaying fails unless `err` is a `usage` refusal whose message is `says`, word for word.
+func refusedSaying(t *testing.T, what string, err error, says string) {
+	t.Helper()
+	var refusal *Refusal
+	if !errors.As(err, &refusal) || refusal.Class != ClassValidation || refusal.Code != CodeUsage || refusal.Message != says {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
 // writeJWT writes `jwt` to `path`, owner-only, as an issuer's agent keeps it.
 func writeJWT(t *testing.T, path, jwt string) {
 	t.Helper()
@@ -70,24 +79,32 @@ func TestTheCredentialOfTheEnvironment(t *testing.T) {
 	t.Setenv("PERMGUARD_SECRET_KEY_FILE", keyFile)
 	t.Setenv(EnvSPIFFEEndpointSocket, "unix:///run/spire/sockets/agent.sock")
 	_, err := CredentialFromEnv()
-	refusedNaming(t, "none", err, EnvCredentialCert, EnvCredentialKey, EnvCredentialSPIFFESocket, EnvCredentialJWTFile,
-		"SPIFFE_ENDPOINT_SOCKET alone is no credential")
+	// D-G6.s-8: the same words in the six SDKs.
+	refusedSaying(t, "none", err, "the environment names no credential: a certificate, PERMGUARD_CREDENTIAL_CERT and "+
+		"PERMGUARD_CREDENTIAL_KEY (PERMGUARD_CREDENTIAL_CHAIN for its intermediates); an SVID, "+
+		"PERMGUARD_CREDENTIAL_SPIFFE_SOCKET (PERMGUARD_CREDENTIAL_SPIFFE_ID when it gives several); or a JWT, "+
+		"PERMGUARD_CREDENTIAL_JWT_FILE. SPIFFE_ENDPOINT_SOCKET alone names none")
 
+	pair := "a certificate is named by both PERMGUARD_CREDENTIAL_CERT and PERMGUARD_CREDENTIAL_KEY"
 	for name, set := range map[string]struct {
 		vars map[string]string
-		says []string
+		says string
 	}{
-		"a certificate without its key":  {map[string]string{EnvCredentialCert: certFile}, []string{EnvCredentialCert, EnvCredentialKey}},
-		"a key without its certificate":  {map[string]string{EnvCredentialKey: keyFile}, []string{EnvCredentialKey, EnvCredentialCert}},
-		"a chain without a certificate":  {map[string]string{EnvCredentialChain: certFile}, []string{EnvCredentialChain, EnvCredentialCert}},
-		"an SVID named without a socket": {map[string]string{EnvCredentialSPIFFEID: "spiffe://acme.com/ns/a/sa/b"}, []string{EnvCredentialSPIFFEID, EnvCredentialSPIFFESocket}},
+		"a certificate without its key":  {map[string]string{EnvCredentialCert: certFile}, pair},
+		"a key without its certificate":  {map[string]string{EnvCredentialKey: keyFile}, pair},
+		"a chain without a certificate":  {map[string]string{EnvCredentialChain: certFile}, pair},
+		"an SVID named without a socket": {map[string]string{EnvCredentialSPIFFEID: "spiffe://acme.com/ns/a/sa/b"}, "an SVID is read from the Workload API PERMGUARD_CREDENTIAL_SPIFFE_SOCKET names: PERMGUARD_CREDENTIAL_SPIFFE_ID alone names none"},
 		"a certificate and a JWT": {
 			map[string]string{EnvCredentialCert: certFile, EnvCredentialKey: keyFile, EnvCredentialJWTFile: jwtFile},
-			[]string{"more than one", EnvCredentialCert, EnvCredentialJWTFile},
+			"the environment names more than one credential (PERMGUARD_CREDENTIAL_CERT, PERMGUARD_CREDENTIAL_KEY, PERMGUARD_CREDENTIAL_JWT_FILE): a client has one",
+		},
+		"a key without its certificate, and a JWT": {
+			map[string]string{EnvCredentialKey: keyFile, EnvCredentialJWTFile: jwtFile},
+			"the environment names more than one credential (PERMGUARD_CREDENTIAL_KEY, PERMGUARD_CREDENTIAL_JWT_FILE): a client has one",
 		},
 		"an SVID and a JWT": {
 			map[string]string{EnvCredentialSPIFFESocket: "unix:///run/spire/sockets/agent.sock", EnvCredentialJWTFile: jwtFile},
-			[]string{"more than one", EnvCredentialSPIFFESocket, EnvCredentialJWTFile},
+			"the environment names more than one credential (PERMGUARD_CREDENTIAL_SPIFFE_SOCKET, PERMGUARD_CREDENTIAL_JWT_FILE): a client has one",
 		},
 	} {
 		clearCredentialEnv(t)
@@ -95,7 +112,7 @@ func TestTheCredentialOfTheEnvironment(t *testing.T) {
 			t.Setenv(variable, value)
 		}
 		_, err := CredentialFromEnv()
-		refusedNaming(t, name, err, set.says...)
+		refusedSaying(t, name, err, set.says)
 	}
 
 	clearCredentialEnv(t)
@@ -372,7 +389,12 @@ func TestATokenGivenWithItsKeyIsProvedByItAndNeverRenewed(t *testing.T) {
 			}
 			time.Sleep(time.Until(time.Unix(expires.Unix(), 0)) + 100*time.Millisecond)
 			_, err = client.Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
-			refusedNaming(t, "a token given, expired", err, "never renewed")
+			var refusal *Refusal
+			if !errors.As(err, &refusal) || refusal.Class != ClassAuthorization || refusal.Code != CodeUnauthenticated ||
+				refusal.Message != "the token given expired at "+time.Unix(expires.Unix(), 0).UTC().Format(time.RFC3339)+
+					": a token given is never renewed" {
+				t.Fatalf("a token given, expired: %v", err)
+			}
 			if len(check.calls()) != 1 {
 				t.Fatalf("an expired token was sent: %v", check.calls())
 			}
@@ -384,7 +406,8 @@ func TestATokenGivenWithItsKeyIsProvedByItAndNeverRenewed(t *testing.T) {
 			}
 			defer other.Close()
 			_, err = other.Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
-			refusedNaming(t, "another data plane", err, "is for "+testResource)
+			refusedSaying(t, "another data plane", err,
+				"the token given is not for permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02: its `aud` names another destination")
 			if len(check.calls()) != 1 {
 				t.Fatalf("a token was sent to another data plane: %v", check.calls())
 			}
@@ -449,7 +472,9 @@ func TestATokenGivenWithItsCertificateIsSentBesideItOnMutualTLSOnly(t *testing.T
 			}
 			defer client.Close()
 			_, err = client.Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
-			refusedNaming(t, "toward TLS", err, "mutual TLS only")
+			// D-G6.s-1: the same code and words in the six SDKs.
+			refusedSaying(t, "toward TLS", err, "the token given is bound to its certificate (cnf.x5t#S256) and is "+
+				"sent beside it to listeners with mutual TLS only: this listener asks for no client certificate")
 			if len(check.calls()) != 0 {
 				t.Fatalf("the plane saw %v", check.calls())
 			}
@@ -611,5 +636,5 @@ func TestATokenGivenNamesItsDataPlaneAsAStringOrAnArrayOfOne(t *testing.T) {
 		t.Fatalf("an aud of one: %v", err)
 	}
 	_, err = CredentialFromToken(given(`["`+testResource+`","permguard://acme.com/global/eu-west-1/authority-plane"]`), key)
-	refusedNaming(t, "an aud of two", err, "the one data plane it is for")
+	refusedSaying(t, "an aud of two", err, "the token given names no `aud`, the one Plane it is for: a string, or an array of one")
 }

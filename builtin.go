@@ -56,36 +56,41 @@ func CredentialFromEnv() (Credential, error) {
 	certFile, keyFile, chainFile := os.Getenv(EnvCredentialCert), os.Getenv(EnvCredentialKey), os.Getenv(EnvCredentialChain)
 	socket, spiffeID := os.Getenv(EnvCredentialSPIFFESocket), os.Getenv(EnvCredentialSPIFFEID)
 	jwtFile := os.Getenv(EnvCredentialJWTFile)
-	switch {
-	case certFile == "" && keyFile != "":
-		return nil, usage(fmt.Sprintf("%s names a key without its certificate: set %s too", EnvCredentialKey, EnvCredentialCert))
-	case certFile != "" && keyFile == "":
-		return nil, usage(fmt.Sprintf("%s names a certificate without its key: set %s too", EnvCredentialCert, EnvCredentialKey))
-	case certFile == "" && chainFile != "":
-		return nil, usage(fmt.Sprintf("%s names the intermediates of a certificate, and none is named: set %s and %s, "+
-			"or drop it", EnvCredentialChain, EnvCredentialCert, EnvCredentialKey))
-	case socket == "" && spiffeID != "":
-		return nil, usage(fmt.Sprintf("%s names an SVID, and no Workload API is named: set %s, or drop it",
-			EnvCredentialSPIFFEID, EnvCredentialSPIFFESocket))
+	// The credentials named are counted first, so two half-named ones are two credentials.
+	groups := [][][2]string{
+		{{EnvCredentialCert, certFile}, {EnvCredentialKey, keyFile}, {EnvCredentialChain, chainFile}},
+		{{EnvCredentialSPIFFESocket, socket}, {EnvCredentialSPIFFEID, spiffeID}},
+		{{EnvCredentialJWTFile, jwtFile}},
 	}
-	var named []string
-	if certFile != "" {
-		named = append(named, EnvCredentialCert+" and "+EnvCredentialKey)
-	}
-	if socket != "" {
-		named = append(named, EnvCredentialSPIFFESocket)
-	}
-	if jwtFile != "" {
-		named = append(named, EnvCredentialJWTFile)
+	var named, set []string
+	for _, group := range groups {
+		before := len(set)
+		for _, variable := range group {
+			if variable[1] != "" {
+				set = append(set, variable[0])
+			}
+		}
+		if len(set) > before {
+			named = append(named, group[0][0])
+		}
 	}
 	switch len(named) {
 	case 0:
-		return nil, usage(fmt.Sprintf("the environment names no credential: %s and %s, %s, or %s; %s alone is no credential",
-			EnvCredentialCert, EnvCredentialKey, EnvCredentialSPIFFESocket, EnvCredentialJWTFile, EnvSPIFFEEndpointSocket))
+		return nil, usage(fmt.Sprintf("the environment names no credential: a certificate, %s and %s (%s for its "+
+			"intermediates); an SVID, %s (%s when it gives several); or a JWT, %s. %s alone names none",
+			EnvCredentialCert, EnvCredentialKey, EnvCredentialChain, EnvCredentialSPIFFESocket, EnvCredentialSPIFFEID,
+			EnvCredentialJWTFile, EnvSPIFFEEndpointSocket))
 	case 1:
 	default:
-		return nil, usage(fmt.Sprintf("the environment names more than one credential (%s): a client has one, "+
-			"a certificate, an SVID or a JWT", strings.Join(named, ", ")))
+		return nil, usage(fmt.Sprintf("the environment names more than one credential (%s): a client has one",
+			strings.Join(set, ", ")))
+	}
+	switch {
+	case named[0] == EnvCredentialCert && (certFile == "" || keyFile == ""):
+		return nil, usage(fmt.Sprintf("a certificate is named by both %s and %s", EnvCredentialCert, EnvCredentialKey))
+	case named[0] == EnvCredentialSPIFFESocket && socket == "":
+		return nil, usage(fmt.Sprintf("an SVID is read from the Workload API %s names: %s alone names none",
+			EnvCredentialSPIFFESocket, EnvCredentialSPIFFEID))
 	}
 	switch {
 	case certFile != "":
@@ -140,8 +145,7 @@ func CredentialFromSPIFFE(socket, spiffeID string) (Credential, error) {
 		socket = os.Getenv(EnvSPIFFEEndpointSocket)
 	}
 	if socket == "" {
-		return nil, usage(fmt.Sprintf("an SVID is read at a Workload API: name its socket (%s), or set %s",
-			EnvCredentialSPIFFESocket, EnvSPIFFEEndpointSocket))
+		return nil, usage("an SVID is read from the Workload API: its socket, or " + EnvSPIFFEEndpointSocket)
 	}
 	api, err := newWorkloadAPI(socket, spiffeID)
 	if err != nil {
@@ -335,7 +339,7 @@ func readGivenToken(token string, kind TokenType, bound string) (*givenToken, er
 		audience, _ = listed[0].(string)
 	}
 	if audience == "" {
-		return nil, usage("the token given names no audience, `aud`: the one data plane it is for")
+		return nil, usage("the token given names no `aud`, the one Plane it is for: a string, or an array of one")
 	}
 	expires, _ := claims["exp"].(float64)
 	if expires <= 0 {
@@ -358,19 +362,21 @@ func (g *givenToken) Certificate(context.Context) (*Certificate, error) { return
 func (g *givenToken) ProofKey(context.Context) (*ProofKey, error) { return g.key, nil }
 
 // Token is the token given while it is valid, for its own audience and binding only: never
-// renewed.
+// renewed. Refused before anything is sent toward another data plane (usage), toward a listener its
+// binding does not reach (usage, or tls_client_certificate_required toward mutual TLS), and once it
+// has expired (unauthenticated).
 func (g *givenToken) Token(_ context.Context, request TokenRequest) (Token, error) {
 	switch {
 	case request.Resource != g.audience:
-		return Token{}, usage(fmt.Sprintf("the token given is for %s, not for %s", g.audience, request.Resource))
+		return Token{}, usage(fmt.Sprintf("the token given is not for %s: its `aud` names another destination", request.Resource))
 	case request.Binding == BindingDPoP && g.token.Type != TokenTypeDPoP:
-		return Token{}, usage("the token given is bound to a certificate and is sent beside it, to listeners with " +
-			"mutual TLS only: this listener asks for none")
+		return Token{}, usage("the token given is bound to its certificate (cnf.x5t#S256) and is sent beside it to " +
+			"listeners with mutual TLS only: this listener asks for no client certificate")
 	case request.Binding == BindingCertificate && g.token.Type != TokenTypeBearer:
 		return Token{}, certificateRequired("the listener")
 	case !time.Now().Before(g.token.ExpiresAt):
-		return Token{}, usage(fmt.Sprintf("the token given expired at %s: a token given is never renewed",
-			g.token.ExpiresAt.UTC().Format(time.RFC3339)))
+		return Token{}, &Refusal{Class: ClassAuthorization, Code: CodeUnauthenticated, Message: fmt.Sprintf(
+			"the token given expired at %s: a token given is never renewed", g.token.ExpiresAt.UTC().Format(time.RFC3339))}
 	}
 	return g.token, nil
 }

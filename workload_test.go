@@ -113,7 +113,7 @@ func TestAnSVIDOfTheWorkloadAPIIsTheClientsCredential(t *testing.T) {
 		t.Setenv(name, "")
 	}
 	t.Setenv(EnvSPIFFEEndpointSocket, one)
-	if _, err := CredentialFromEnv(); refusalCode(err) != CodeUsage || !strings.Contains(err.Error(), "SPIFFE_ENDPOINT_SOCKET alone is no credential") {
+	if _, err := CredentialFromEnv(); refusalCode(err) != CodeUsage || !strings.Contains(err.Error(), "SPIFFE_ENDPOINT_SOCKET alone names none") {
 		t.Fatalf("SPIFFE_ENDPOINT_SOCKET alone: %v", err)
 	}
 	if credential, err := CredentialFromSPIFFE("", ""); err != nil {
@@ -129,10 +129,8 @@ func TestAnSVIDOfTheWorkloadAPIIsTheClientsCredential(t *testing.T) {
 	}
 	t.Setenv(EnvSPIFFEEndpointSocket, "")
 	t.Setenv(EnvCredentialSPIFFESocket, "")
-	if _, err := CredentialFromSPIFFE("", ""); refusalCode(err) != CodeUsage ||
-		!strings.Contains(err.Error(), EnvCredentialSPIFFESocket) || !strings.Contains(err.Error(), EnvSPIFFEEndpointSocket) {
-		t.Fatalf("no socket: %v", err)
-	}
+	_, err = CredentialFromSPIFFE("", "")
+	refusedSaying(t, "no socket", err, "an SVID is read from the Workload API: its socket, or SPIFFE_ENDPOINT_SOCKET")
 
 	two := testWorkloadAPI(t, map[string][2][]byte{checkout: testSVID(t, ca, checkout), other: testSVID(t, ca, other)})
 	credential, _ = CredentialFromSPIFFE(two, "")

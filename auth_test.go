@@ -14,6 +14,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -199,6 +200,40 @@ func TestATokenIsRenewedWhenAThirdOfItsLifetimeIsLeft(t *testing.T) {
 	}
 }
 
+// D-G6.s-2: while the Authority Plane cannot answer (a 5xx, class unavailable) the token held serves
+// until it ends; a refusal (invalid_client) drops it, so nothing is sent with it again.
+func TestAHeldTokenServesWhileTheAuthorityPlaneIsUnavailableAndARefusalDropsIt(t *testing.T) {
+	ca := newTestCA(t)
+	authority := newTestAuthority(t, ca)
+	authority.lifetime = 6
+	certFile, keyFile := ca.credentialFiles(t, t.TempDir(), newECKey(t), testOrders, time.Now().Add(time.Hour))
+	endpoint, check := testHTTPPlane(t, ca, false, "")
+	client := clientOf(t, ca, authority, endpoint, fromFiles(t, certFile, keyFile))
+	permitted(t, client)
+	time.Sleep(4100 * time.Millisecond)
+	for _, status := range []int{http.StatusInternalServerError, http.StatusServiceUnavailable} {
+		authority.refusing.Store(int32(status))
+		permitted(t, client)
+	}
+	if calls := len(check.calls()); calls != 3 {
+		t.Fatalf("the token held served %d calls", calls)
+	}
+	authority.refusing.Store(http.StatusUnauthorized)
+	_, err := client.Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
+	var refusal *Refusal
+	if !errors.As(err, &refusal) || refusal.Class != ClassAuthorization || refusal.Code != "invalid_client" {
+		t.Fatalf("a refusal: %v", err)
+	}
+	authority.refusing.Store(http.StatusServiceUnavailable)
+	_, err = client.Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
+	if !errors.As(err, &refusal) || refusal.Class != ClassUnavailable {
+		t.Fatalf("the refusal dropped the token held: %v", err)
+	}
+	if calls := len(check.calls()); calls != 3 || authority.issued.Load() != 1 {
+		t.Fatalf("%d calls, %d tokens issued", calls, authority.issued.Load())
+	}
+}
+
 // SDKs, `expect_identifier`: the client checks that the server's URI SAN equals the resource, so a
 // decision provably comes from that Data Plane; a server whose certificate names another is refused.
 func TestTheServerIsProvedToBeTheResourceWhenAsked(t *testing.T) {
@@ -247,6 +282,10 @@ func TestAClientWithACredentialNamesItsResourceAndItsPlatformPlane(t *testing.T)
 			t.Errorf("refused: %v", err)
 		}
 	}
+	// D-G6.s-10: the same words in the six SDKs.
+	_, err := NewClient("https://dp-01.billing.acme.internal:7443", WithCredential(credential), WithResource(testResource),
+		WithPlatformEndpoint("https://p.acme.com/platform"))
+	refusedSaying(t, "a Platform Plane with a path", err, `the Platform Plane's endpoint is an https:// address with no path, query, fragment or user: not "https://p.acme.com/platform"`)
 	if _, err := NewClient("http://dp-01.billing.acme.internal:7443", WithCredential(credential), WithResource(testResource)); refusalCode(err) != CodeUsage {
 		t.Errorf("a credential over the clear: %v", err)
 	}
@@ -370,8 +409,9 @@ func TestArch004AProofIsRFC9449sForEveryKindOfKey(t *testing.T) {
 }
 
 // Platform Plane: the document a Platform Plane serves reads, its digest the RFC 8785 one; a
-// document with another digest, a member the contract does not name, no infrastructure's source,
-// one of another kind or named twice, or a Plane of another kind or partition is no document.
+// document with another digest, or a Plane of another kind or partition, is no document. The
+// infrastructure's sources, required by the contract and of no use to a client, are read past, as
+// a member the contract does not name is (D-G6.s-7).
 func TestThePlatformPlanesDocumentIsCheckedWhole(t *testing.T) {
 	served, err := os.ReadFile(filepath.Join("testdata", "platform", "document.json"))
 	if err != nil {
@@ -383,12 +423,31 @@ func TestThePlatformPlanesDocumentIsCheckedWhole(t *testing.T) {
 		authority.issuer == "" || !strings.HasPrefix(authority.url, "https://") {
 		t.Fatalf("the served document: %s", why)
 	}
+	if !strings.Contains(string(served), `"infrastructure":{"sources":[{"kind":"x509","name":"local"}]}`) {
+		t.Fatal("the served document carries the infrastructure's sources")
+	}
+	digested := func(document string) []byte {
+		digest, err := platformDigest([]byte(document))
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := strings.Index(document, `"digest":"`) + len(`"digest":"`)
+		return []byte(document[:at] + digest + document[at+strings.Index(document[at:], `"`):])
+	}
+	for name, read := range map[string]string{
+		"a member it does not know": strings.Replace(string(served), `"version":1`, `"later":{"sources":[]},"version":1`, 1),
+		"no infrastructure":         strings.Replace(string(served), `"infrastructure":{"sources":[{"kind":"x509","name":"local"}]},`, ``, 1),
+		"sources of a later kind":   strings.Replace(string(served), `"kind":"x509"`, `"kind":"later"`, 1),
+	} {
+		if read == string(served) {
+			t.Fatalf("%s: the document was not changed", name)
+		}
+		if _, authority, why := decodePlatform(digested(read)); why != "" || authority.issuer == "" {
+			t.Errorf("%s: the document is refused: %s", name, why)
+		}
+	}
 	for name, tampered := range map[string]string{
 		"digest":    strings.Replace(string(served), `"digest":"sha256:8`, `"digest":"sha256:9`, 1),
-		"no source": strings.Replace(string(served), `"sources":[{"kind":"x509","name":"local"}]`, `"sources":[]`, 1),
-		"a kind":    strings.Replace(string(served), `"kind":"x509"`, `"kind":"oidc"`, 1),
-		"twice":     strings.Replace(string(served), `{"kind":"x509","name":"local"}`, `{"kind":"x509","name":"local"},{"kind":"spiffe","name":"local"}`, 1),
-		"member":    strings.Replace(string(served), `"version":1`, `"version":1,"secret":"x"`, 1),
 		"kind":      strings.Replace(string(served), `local/authority-plane"`, `local/audit-plane"`, 1),
 		"partition": strings.Replace(string(served), `"partition":"global"`, `"partition":"0198f2aa-0000-7000-8000-000000000010"`, 1),
 		"https":     strings.Replace(string(served), `"url":"https://localhost:28923"`, `"url":"http://localhost:28923"`, 1),

@@ -221,11 +221,13 @@ Permguard keeps no secret of any identity: a credential is a certificate, an SVI
 `SPIFFE_ENDPOINT_SOCKET` alone is no credential: the environment chooses an SVID only by `PERMGUARD_CREDENTIAL_SPIFFE_SOCKET`, and `CredentialFromSPIFFE("", id)` reads the socket `SPIFFE_ENDPOINT_SOCKET` names only because the code chose SPIFFE.
 A JWT provider is a function of the application, `func(ctx context.Context) (string, error)`, asked a JWT for each token, since a JWT is spent at the token endpoint.
 `CredentialFromToken` takes a DPoP token with the private key of its `cnf.jkt`, `ProofKeyFromPEM(pem)`; `CredentialFromTokenWithCertificate` a token bound by `cnf.x5t#S256` with its certificate and key, `NewCertificate(chainPEM, keyPEM)`.
-A token given must be an access token (`typ` `at+jwt`) bound to the key or the certificate it is given with, naming its `aud` and its `exp`: it is refused when the credential is made otherwise, and sent only to its own `aud` until it expires.
+A token given must be an access token (`typ` `at+jwt`) bound to the key or the certificate it is given with, naming its `exp` and its `aud`, a string or an array of one: it is refused `usage` when the credential is made otherwise.
+It is sent only to its own `aud`, refused `usage` toward another, and until it expires, refused `unauthenticated` after.
 
 A private key or a JWT file is read only as the Permguard CLI reads them: the reader's own file, named, not linked to, that nobody else may read (`chmod 600`), or a file root owns that its group may only read (`chmod 440`), as an orchestrator mounts a secret; any other is refused, and the refusal says which `chmod` to run.
 On Windows the owner-only rule is the file's access list: the Java and .NET SDKs refuse a file whose access list lets anybody but its owner, SYSTEM and the Administrators read it; the Go, Node, Python and Rust SDKs, whose standard libraries read no access list, do not check it there, and the deployment keeps the file its owner's.
-Files are read again when they change: a renewed certificate is the one the next token is asked with and the next connection shows.
+A certificate, its key and its chain are read when the credential is made, so a missing or wrong file is refused `usage` then, and again when they change: a renewed certificate is the one the next token is asked with and the next connection shows.
+While what is read holds no certificate and its key, as halfway through a replacement, the certificate held serves until it expires.
 
 A credential that exchanges at the token endpoint, a certificate, an SVID or a JWT, also needs `PERMGUARD_PLATFORM_ENDPOINT`, or `WithPlatformEndpoint`: the client reads there the address and the issuer of its Authority Plane, when it first needs a token and again every five minutes.
 A document that names another Authority Plane is another installation, and is never followed.
@@ -233,17 +235,19 @@ A token given exchanges nothing, so it needs no Platform Plane.
 
 The token takes the profile of the listener the client reached, which its TLS handshake tells:
 
-| Credential          | Listener without mutual TLS                                         | Listener with mutual TLS                                            |
-| ------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| Certificate or SVID | `token_type` `DPoP`, bound by `cnf.jkt`, a DPoP proof on every call | bound by `cnf.x5t#S256`, the same certificate on the connection     |
-| JWT                 | `token_type` `DPoP`, bound by `cnf.jkt` of a key made in memory     | refused, `tls_client_certificate_required`: it has no certificate   |
-| Token given, `jkt`  | sent with proofs of its key                                         | refused, `tls_client_certificate_required`                          |
-| Token given, `x5t`  | refused: it is sent beside its certificate only                     | sent beside its certificate                                         |
+| Credential          | Listener without mutual TLS                                         | Listener with mutual TLS                                          |
+| ------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| Certificate or SVID | `token_type` `DPoP`, bound by `cnf.jkt`, a DPoP proof on every call | bound by `cnf.x5t#S256`, the same certificate on the connection   |
+| JWT                 | `token_type` `DPoP`, bound by `cnf.jkt` of a key made in memory     | refused, `tls_client_certificate_required`: it has no certificate |
+| Token given, `jkt`  | sent with proofs of its key                                         | refused, `tls_client_certificate_required`                        |
+| Token given, `x5t`  | refused, `usage`: it is sent beside its certificate only            | sent beside its certificate                                       |
 
 A certificate or an SVID is exchanged with `tls_client_auth` (RFC 8705), its one URI SAN the `client_id`; a JWT as an RFC 7523 client assertion, `private_key_jwt`, on a connection that shows no certificate, always with a DPoP proof.
 A DPoP proof carries the nonce its connection's replica gave: refused `use_dpop_nonce`, the call is signed again with the new nonce and sent once more on the same connection, and a second refusal is the answer.
 Its proofs follow Permguard's DPoP vectors, in [testdata/contracts](testdata/contracts): an EC P-256 or P-384 key signs `ES256` or `ES384`, an Ed25519 key `EdDSA`, an RSA key `PS256`.
 A token the Authority Plane gives is held only when it is the one asked: its type, its confirmation, its audience, the resource, and its issuer, the one the Platform Plane publishes; anything else is refused `unauthenticated` and never sent.
+While the Authority Plane cannot answer, a refusal of class `unavailable`, the token held serves until it ends; any other failure to get a new one, such as `invalid_client` for an identity suspended, drops it.
+No token is asked with an expired certificate, refused `usage`, and none outlives it.
 A credential is sent only over `https://` or `grpcs://`.
 The client trusts a server by its DNS name; `WithExpectIdentifier` also requires the data plane's certificate to name the resource as its URI SAN, on every connection, HTTP and gRPC, so a decision provably comes from that data plane: any other server is refused in the handshake, class `conflict`, code `identity_mismatch`, before a token is asked or a request sent.
 The client connects to every Plane itself and reads no proxy from the environment (`HTTPS_PROXY`, `HTTP_PROXY`): a connection is what its listener's profile, its certificate and its DPoP nonce belong to.
@@ -302,7 +306,7 @@ func (h *handedJWT) Token(ctx context.Context, request permguard.TokenRequest) (
 }
 ```
 
-`permguard.WithCredential(credential)` takes it as it takes a built-in.
+`permguard.WithCredential(credential)` takes it as it takes a built-in; with no certificate to show, it reaches TLS listeners only, as a built-in JWT does.
 
 ## Identifiers, references and selectors
 

@@ -90,8 +90,8 @@ func (e *TokenEndpoint) ExchangeAssertion(ctx context.Context, jwt string) (Toke
 // and checks what comes back.
 func (e *TokenEndpoint) exchange(ctx context.Context, form url.Values, shown *Certificate) (Token, error) {
 	if e.platform == nil {
-		return Token{}, usage("a credential exchanged at the token endpoint reads its Authority Plane at its " +
-			"Platform Plane: " + EnvPlatformEndpoint + " or WithPlatformEndpoint")
+		return Token{}, usage("a credential that exchanges at the token endpoint needs the Platform Plane, where " +
+			"the Authority Plane is read: WithPlatformEndpoint or " + EnvPlatformEndpoint)
 	}
 	if e.binding == BindingDPoP && e.proofKey == nil {
 		return Token{}, usage("a token bound by DPoP is asked with a proof: the credential gives no proof key")

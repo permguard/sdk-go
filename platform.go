@@ -63,8 +63,8 @@ func newPlatformSource(endpoint string, tls tlsBase) (*platformSource, error) {
 	parsed, err := url.Parse(endpoint)
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
 		(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return nil, usage(fmt.Sprintf("the Platform Plane is reached at an https address without a path, not `%s` (%s)",
-			endpoint, EnvPlatformEndpoint))
+		return nil, usage(fmt.Sprintf("the Platform Plane's endpoint is an https:// address with no path, query, "+
+			"fragment or user: not %q", endpoint))
 	}
 	return &platformSource{endpoint: parsed, tls: tls.byDNSName()}, nil
 }
@@ -151,28 +151,17 @@ func (p *platformSource) read(ctx context.Context) (Identifier, *authorityPlane,
 	return platform, authority, nil
 }
 
-// platformDocument is the document's members, exactly those of the contract.
+// platformDocument is the document's members the client checks. The others, the infrastructure's
+// sources among them, are read past: the client has no use for them.
 type platformDocument struct {
-	Version        int64                  `json:"version"`
-	Platform       string                 `json:"platform"`
-	Org            string                 `json:"org"`
-	Partition      string                 `json:"partition"`
-	Infrastructure platformInfrastructure `json:"infrastructure"`
-	Authority      platformAuthority      `json:"authority"`
-	Audit          platformSharedPlane    `json:"audit"`
-	Inventory      platformSharedPlane    `json:"inventory"`
-	Digest         string                 `json:"digest"`
-}
-
-// platformInfrastructure is the Identity Sources that prove the partition's Hosts and Planes
-// (`platformPlane.infrastructure.sources`): checked as the contract says, read for nothing else.
-type platformInfrastructure struct {
-	Sources []platformInfrastructureSource `json:"sources"`
-}
-
-type platformInfrastructureSource struct {
-	Name string `json:"name"`
-	Kind string `json:"kind"`
+	Version   int64               `json:"version"`
+	Platform  string              `json:"platform"`
+	Org       string              `json:"org"`
+	Partition string              `json:"partition"`
+	Authority platformAuthority   `json:"authority"`
+	Audit     platformSharedPlane `json:"audit"`
+	Inventory platformSharedPlane `json:"inventory"`
+	Digest    string              `json:"digest"`
 }
 
 type platformAuthority struct {
@@ -193,15 +182,17 @@ type platformHistory struct {
 	URL        string `json:"url"`
 }
 
-// decodePlatform reads a document: its members exactly those of the contract, every identifier in
-// its canonical form and of its kind, every Plane of the publisher's org and partition, every
-// address https, and its digest the one its content gives. It says why it is no document otherwise.
+// decodePlatform reads a document: every member the client checks as the contract says, every
+// identifier in its canonical form and of its kind, every Plane of the publisher's org and
+// partition, every address https, and its digest the one its content gives; a member it does not
+// check is read past. It says why it is no document otherwise.
 func decodePlatform(payload []byte) (Identifier, *authorityPlane, string) {
 	if len(payload) > platformMaxBytes {
 		return Identifier{}, nil, fmt.Sprintf("it takes more than %d bytes", platformMaxBytes)
 	}
+	// A member a reader does not know is ignored (`req1-iam-community.md` Version), as a later minor
+	// version may add one.
 	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.DisallowUnknownFields()
 	var document platformDocument
 	if err := decoder.Decode(&document); err != nil {
 		return Identifier{}, nil, fmt.Sprintf("it does not read: %v", err)
@@ -218,9 +209,6 @@ func decodePlatform(payload []byte) (Identifier, *authorityPlane, string) {
 	}
 	if document.Org != platform.Org() || document.Partition != platform.Partition() {
 		return Identifier{}, nil, "its org and partition are not those of the Platform Plane that publishes it"
-	}
-	if why := checkInfrastructure(document.Infrastructure); why != "" {
-		return Identifier{}, nil, why
 	}
 	named := []struct {
 		field, text string
@@ -277,25 +265,6 @@ func decodePlatform(payload []byte) (Identifier, *authorityPlane, string) {
 		return Identifier{}, nil, fmt.Sprintf("its digest `%s` is not the one its content gives, `%s`", document.Digest, digest)
 	}
 	return platform, &authorityPlane{identifier: authority, url: document.Authority.URL, issuer: document.Authority.Issuer}, ""
-}
-
-// checkInfrastructure says why the infrastructure's sources are not the contract's: one or more,
-// each named once, of kind `x509` or `spiffe`; nothing when they are.
-func checkInfrastructure(infrastructure platformInfrastructure) string {
-	if len(infrastructure.Sources) == 0 {
-		return "`infrastructure.sources` names no Identity Source"
-	}
-	named := map[string]bool{}
-	for _, source := range infrastructure.Sources {
-		if source.Name == "" || named[source.Name] {
-			return fmt.Sprintf("`infrastructure.sources` names `%s` empty or twice", source.Name)
-		}
-		named[source.Name] = true
-		if source.Kind != "x509" && source.Kind != "spiffe" {
-			return fmt.Sprintf("`infrastructure.sources` gives `%s` the kind `%s`: `x509` or `spiffe`", source.Name, source.Kind)
-		}
-	}
-	return ""
 }
 
 // platformDigest is `sha256:` and the hex SHA-256 of the document without its digest, in its

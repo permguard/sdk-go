@@ -233,6 +233,9 @@ type testAuthority struct {
 	// audience overrides the token's `aud`, to give a token for another destination.
 	audience string
 	lifetime int64
+	// refusing is a status every token request is answered with, `invalid_client` for a 401; none
+	// when zero.
+	refusing atomic.Int32
 	issued   atomic.Int32
 	nonces   atomic.Int32
 	mu       sync.Mutex
@@ -304,6 +307,13 @@ func (a *testAuthority) serve(response http.ResponseWriter, request *http.Reques
 	case tokenPath:
 	default:
 		http.NotFound(response, request)
+		return
+	}
+	if status := int(a.refusing.Load()); status == http.StatusUnauthorized {
+		refuse(status, "invalid_client")
+		return
+	} else if status != 0 {
+		refuse(status, "server_error")
 		return
 	}
 	_ = request.ParseForm()
