@@ -18,7 +18,7 @@ const defaultTimeout = 5 * time.Second
 type clientOptions struct {
 	timeout          time.Duration
 	tlsConfig        *tls.Config
-	credentials      *Credentials
+	credential       Credential
 	resource         string
 	platformEndpoint string
 	expectIdentifier bool
@@ -48,7 +48,7 @@ func WithTimeout(timeout time.Duration) Option {
 // its DNS name. The file is read when the client is built; without it, the system's authorities.
 // Every certificate it holds must read, and an authority that constrains URI names is refused,
 // naming the DNS form to use: a TLS client refuses every certificate with a URI SAN under a URI
-// subtree, so no Plane serving its attestation could be reached.
+// subtree, so no Plane showing its credential could be reached.
 func WithCAFile(path string) Option {
 	return func(options *clientOptions) error {
 		text, err := os.ReadFile(path)
@@ -85,27 +85,29 @@ func WithCAFile(path string) Option {
 }
 
 // checkNoURISubtree refuses a certificate whose name constraints state a URI subtree, permitted
-// or excluded (`req1-iam-community.md` Attestation, 1. Create the CA, as the server's own check):
+// or excluded (`req1-iam-community.md` Credentials, 1. Create the CA, as the server's own check):
 // never stripped, never skipped.
 func checkNoURISubtree(certificate *x509.Certificate) error {
 	if len(certificate.PermittedURIDomains) == 0 && len(certificate.ExcludedURIDomains) == 0 {
 		return nil
 	}
 	return fmt.Errorf("`%s` constrains URI names, which TLS clients cannot verify: every "+
-		"certificate with a URI SAN under it is refused, so no Plane serving its attestation could "+
+		"certificate with a URI SAN under it is refused, so no Plane showing its credential could "+
 		"be reached; limit the CA with a DNS subtree, `nameConstraints=critical,permitted;DNS:<domain>`",
 		certificate.Subject)
 }
 
-// WithCredentials sets the client's credential: an access key or an attestation, whose tokens the
-// client gets toward the resource (WithResource) and renews before they expire, or a token
-// obtained elsewhere, sent as it is. Without one, a call carries no credential.
-func WithCredentials(credentials *Credentials) Option {
+// WithCredential sets what the client proves itself with: one of the SDK's built-ins
+// (CredentialFromEnv, CredentialFromFiles, CredentialFromSPIFFE, CredentialFromJWTFile,
+// CredentialFromJWTProvider, CredentialFromToken, CredentialFromTokenWithCertificate) or a
+// Credential of a package of its own. The client asks it the tokens toward the resource
+// (WithResource) and asks again before they expire. Without one, a call carries no credential.
+func WithCredential(credential Credential) Option {
 	return func(options *clientOptions) error {
-		if credentials == nil {
-			return errors.New("credentials cannot be nil")
+		if credential == nil {
+			return errors.New("the credential cannot be nil")
 		}
-		options.credentials = credentials
+		options.credential = credential
 		return nil
 	}
 }
@@ -121,7 +123,8 @@ func WithResource(identifier string) Option {
 }
 
 // WithPlatformEndpoint names where the Platform Plane is reached, an https address: where the
-// client reads the Authority Plane its tokens come from. PERMGUARD_PLATFORM_ENDPOINT when not given.
+// client reads the Authority Plane whose token endpoint its credential exchanges at
+// (TokenRequest.Endpoint). PERMGUARD_PLATFORM_ENDPOINT when not given.
 func WithPlatformEndpoint(endpoint string) Option {
 	return func(options *clientOptions) error {
 		options.platformEndpoint = endpoint

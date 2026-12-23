@@ -31,8 +31,8 @@ type Client struct {
 }
 
 // NewClient connects to an http(s):// or grpc(s):// PDP endpoint. A client with a credential
-// (WithCredentials) reaches it over https:// or grpcs:// only, and gets its tokens toward the data
-// plane WithResource names, from the Authority Plane its Platform Plane names.
+// (WithCredential) reaches it over https:// or grpcs:// only, and asks it its tokens toward the
+// data plane WithResource names.
 func NewClient(endpoint string, supplied ...Option) (*Client, error) {
 	options := defaultClientOptions()
 	for _, apply := range supplied {
@@ -105,39 +105,29 @@ func NewClient(endpoint string, supplied ...Option) (*Client, error) {
 // authorizerOf is what the client sends to authenticate with the credential given; nil without
 // one.
 func authorizerOf(options clientOptions, secure bool, base tlsBase) (authorizer, error) {
-	credentials := options.credentials
-	if credentials == nil {
+	if options.credential == nil {
 		return nil, nil
 	}
 	if !secure {
 		return nil, usage("a credential is presented only over TLS: the endpoint is https:// or grpcs://")
 	}
-	if !credentials.obtains() {
-		if options.resource == "" {
-			return nil, usage("a given token is a bearer for one data plane: WithResource names it, and the " +
-				"token's audience is checked against it before it is sent")
-		}
-		if err := checkGivenToken(credentials.token, options.resource); err != nil {
-			return nil, err
-		}
-		return givenToken{token: credentials.token}, nil
-	}
 	if options.resource == "" {
-		return nil, usage("a client that gets its tokens names the data plane they are for: WithResource")
+		return nil, usage("a credential's tokens are for the data plane WithResource names, never one a server says")
 	}
+	// The Platform Plane names the token endpoint a credential exchanges at: checked now when
+	// given, and required at the first exchange, since a token given exchanges nothing.
 	endpoint := options.platformEndpoint
 	if endpoint == "" {
 		endpoint = os.Getenv(EnvPlatformEndpoint)
 	}
-	if endpoint == "" {
-		return nil, usage("a client that gets its tokens reads its Authority Plane at its Platform Plane: " +
-			EnvPlatformEndpoint + " or WithPlatformEndpoint")
+	var platform *platformSource
+	if endpoint != "" {
+		var err error
+		if platform, err = newPlatformSource(endpoint, base); err != nil {
+			return nil, err
+		}
 	}
-	platform, err := newPlatformSource(endpoint, base)
-	if err != nil {
-		return nil, err
-	}
-	return &tokenAuthorizer{source: newTokenSource(credentials, platform, base), resource: options.resource}, nil
+	return newCredentialAuthorizer(options.credential, options.resource, platform, base), nil
 }
 
 // Evaluate asks the single-evaluation endpoint for a decision.

@@ -33,8 +33,8 @@ const (
 	grpcConfigurationMethod = "/permguard.data.v1.PolicyDecisionPoint/GetConfiguration"
 )
 
-// grpcTransport is a gRPC channel to the data plane. With an attestation, the channel is the
-// attestation's: when the attestation is replaced, a new channel shows the new one, and the old is
+// grpcTransport is a gRPC channel to the data plane. With a certificate, the channel is the
+// certificate's: when the certificate is replaced, a new channel shows the new one, and the old is
 // closed once the calls it carries had their time, so a certificate, its token and the connection
 // that shows them rotate together.
 type grpcTransport struct {
@@ -46,16 +46,16 @@ type grpcTransport struct {
 
 	mu      sync.Mutex
 	channel *grpc.ClientConn
-	shown   *attestation
+	shown   *Certificate
 	closed  bool
-	// retired are the channels of attestations replaced, closed once their calls had their time.
+	// retired are the channels of certificates replaced, closed once their calls had their time.
 	retired []*grpc.ClientConn
 	// refusedHandshake is why the client refused the last connection's handshake, which gRPC
 	// reports only as a connection that failed; none once a handshake succeeds.
 	refusedHandshake atomic.Pointer[Refusal]
 }
 
-// retire closes a channel of an attestation replaced.
+// retire closes a channel of a certificate replaced.
 func (transport *grpcTransport) retire(channel *grpc.ClientConn) {
 	transport.mu.Lock()
 	for index, held := range transport.retired {
@@ -78,10 +78,10 @@ func newGRPCTransport(endpoint *url.URL, base tlsBase, auth authorizer, timeout 
 	if endpoint.Scheme == "grpcs" {
 		transport.tls = &base
 	}
-	var shown *attestation
+	var shown *Certificate
 	if auth != nil {
 		var err error
-		if shown, err = auth.attested(); err != nil {
+		if shown, err = auth.certificate(context.Background()); err != nil {
 			return nil, err
 		}
 	}
@@ -93,8 +93,8 @@ func newGRPCTransport(endpoint *url.URL, base tlsBase, auth authorizer, timeout 
 	return transport, nil
 }
 
-// dial makes the channel of the attestation `shown`.
-func (transport *grpcTransport) dial(shown *attestation) (*grpc.ClientConn, error) {
+// dial makes the channel of the certificate `shown`.
+func (transport *grpcTransport) dial(shown *Certificate) (*grpc.ClientConn, error) {
 	options := []grpc.DialOption{grpc.WithUnaryInterceptor(transport.intercept)}
 	if transport.tls == nil {
 		options = append(options, grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -111,23 +111,23 @@ func (transport *grpcTransport) dial(shown *attestation) (*grpc.ClientConn, erro
 	return channel, nil
 }
 
-// client is the client of the channel of the attestation held now.
-func (transport *grpcTransport) client() (pdpv1.PolicyDecisionPointClient, error) {
-	var shown *attestation
+// client is the client of the channel of the certificate held now.
+func (transport *grpcTransport) client(ctx context.Context) (pdpv1.PolicyDecisionPointClient, error) {
+	var shown *Certificate
 	if transport.auth != nil {
 		var err error
-		if shown, err = transport.auth.attested(); err != nil {
+		if shown, err = transport.auth.certificate(ctx); err != nil {
 			return nil, err
 		}
 	}
 	transport.mu.Lock()
 	defer transport.mu.Unlock()
-	if shown != transport.shown && !transport.closed {
+	if !sameCertificate(shown, transport.shown) && !transport.closed {
 		channel, err := transport.dial(shown)
 		if err != nil {
 			return nil, err
 		}
-		// The calls on the channel of the attestation replaced have their time, then it closes.
+		// The calls on the channel of the certificate replaced have their time, then it closes.
 		old := transport.channel
 		transport.retired = append(transport.retired, old)
 		time.AfterFunc(transport.timeout, func() { transport.retire(old) })
@@ -145,7 +145,7 @@ func (transport *grpcTransport) evaluate(
 	if err != nil {
 		return nil, fmt.Errorf("encode Permguard gRPC request: %w", err)
 	}
-	client, err := transport.client()
+	client, err := transport.client(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +164,7 @@ func (transport *grpcTransport) evaluate(
 }
 
 func (transport *grpcTransport) configuration(ctx context.Context) (*Configuration, error) {
-	client, err := transport.client()
+	client, err := transport.client(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -234,12 +234,12 @@ func firstOf(trailer, header metadata.MD, key string) string {
 	return ""
 }
 
-// connInfo is what a connection's handshake showed: the listener's profile, the attestation shown
+// connInfo is what a connection's handshake showed: the listener's profile, the certificate shown
 // and the DPoP nonce its replica gave last.
 type connInfo struct {
 	credentials.TLSInfo
 	listener listener
-	shown    *attestation
+	shown    *Certificate
 
 	mu    sync.Mutex
 	nonce string
@@ -257,12 +257,12 @@ func (c *connInfo) heldNonce() string {
 	return c.nonce
 }
 
-// showingTLS is TLS that shows the attestation of its channel when the server asks for a
+// showingTLS is TLS that shows the certificate of its channel when the server asks for a
 // certificate, and tells each connection's listener profile by whether it asked. A client whose
 // credential has no certificate refuses a listener that asks for one, before anything is sent.
 type showingTLS struct {
 	transport *grpcTransport
-	shown     *attestation
+	shown     *Certificate
 }
 
 func (s *showingTLS) ClientHandshake(ctx context.Context, authority string, raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
@@ -283,14 +283,11 @@ func (s *showingTLS) ClientHandshake(ctx context.Context, authority string, raw 
 		}
 		return nil, nil, err
 	}
-	if auth := s.transport.auth; asked.Load() && s.shown == nil && auth != nil {
-		_, _, err := auth.headers(ctx, listenerMTLS, s.transport.address, nil, "POST", "", "")
-		var refusal *Refusal
-		if errors.As(err, &refusal) {
-			s.transport.refusedHandshake.Store(refusal)
-			_ = secured.Close()
-			return nil, nil, refusal
-		}
+	if asked.Load() && s.shown == nil && s.transport.auth != nil {
+		refusal := certificateRequired(s.transport.address)
+		s.transport.refusedHandshake.Store(refusal)
+		_ = secured.Close()
+		return nil, nil, refusal
 	}
 	s.transport.refusedHandshake.Store(nil)
 	info := &connInfo{

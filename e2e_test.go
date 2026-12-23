@@ -15,9 +15,9 @@ import (
 
 // The data plane `scripts/e2e-server.sh` started, from the Permguard build PERMGUARD_CONTRACT pins,
 // serving a ledger `e2e/policies` that permits `User:alice` to `read`. Its HTTP listener runs TLS,
-// its gRPC listener mutual TLS; an application `…/application/e2e`, attested by the development
-// authority, and a service account of the tenant `application`, whose key file E2E_SECRET_KEY_FILE
-// names, hold `evaluator` on the zone, toward every Data Plane.
+// its gRPC listener mutual TLS. An application `…/application/e2e`, an identity of the tenant
+// `administration` proved by the development CA's Identity Source `local`, holds `evaluator` on the
+// zone toward every Data Plane; its certificate and key are the credential the environment names.
 type e2eServer struct {
 	https, grpcs, resource string
 	trust                  string
@@ -32,9 +32,9 @@ func e2eEnvironment(t *testing.T) e2eServer {
 	}
 	authority := os.Getenv("E2E_CA_FILE")
 	if server.https == "" || server.grpcs == "" || server.resource == "" || authority == "" ||
-		os.Getenv(EnvPlatformEndpoint) == "" || os.Getenv(EnvTLSCertFile) == "" {
+		os.Getenv(EnvPlatformEndpoint) == "" || os.Getenv(EnvCredentialCert) == "" {
 		t.Fatal("E2E_HTTPS, E2E_GRPCS, E2E_RESOURCE, E2E_CA_FILE, PERMGUARD_PLATFORM_ENDPOINT and " +
-			"PERMGUARD_TLS_CERT_FILE name what scripts/e2e-server.sh started")
+			"PERMGUARD_CREDENTIAL_CERT name what scripts/e2e-server.sh started")
 	}
 	server.trust = authority
 	return server
@@ -50,7 +50,7 @@ func ask(id string) *EvaluateRequest {
 	}
 }
 
-// Against a real data plane, with the attestation the environment names: a token got from the
+// Against a real data plane, with the certificate the environment names: a token got from the
 // Authority Plane the Platform Plane names, bound to the key with a DPoP proof over TLS and to the
 // certificate over mutual TLS, and the server proved to be the resource. A permit with its
 // evidence, a deny, a batch, a refusal, a signed response, and the discovery document; a call
@@ -59,12 +59,12 @@ func TestAgainstARealDataPlane(t *testing.T) {
 	server := e2eEnvironment(t)
 	for name, endpoint := range map[string]string{"HTTP, TLS and DPoP": server.https, "gRPC, mutual TLS": server.grpcs} {
 		t.Run(name, func(t *testing.T) {
-			credentials, err := CredentialsFromEnv()
+			credential, err := CredentialFromEnv()
 			if err != nil {
 				t.Fatal(err)
 			}
 			client, err := NewClient(endpoint, WithCAFile(server.trust), WithResource(server.resource),
-				WithCredentials(credentials), WithExpectIdentifier())
+				WithCredential(credential), WithExpectIdentifier())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -151,37 +151,13 @@ func TestAgainstARealDataPlane(t *testing.T) {
 		t.Fatalf("a call without a credential: %v", err)
 	}
 
-	// An access key gets a bearer token toward the TLS listener; the mutual TLS listener asks for a
-	// certificate it does not have, and is refused before anything is sent.
-	if keyFile := os.Getenv("E2E_SECRET_KEY_FILE"); keyFile != "" {
-		accessKey, err := CredentialsFromSecretKeyFile(keyFile)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for endpoint, refused := range map[string]bool{server.https: false, server.grpcs: true} {
-			client, err := NewClient(endpoint, WithCAFile(server.trust), WithResource(server.resource),
-				WithCredentials(accessKey))
-			if err != nil {
-				t.Fatal(err)
-			}
-			permit, err := client.Evaluate(context.Background(), ask("alice"))
-			switch {
-			case refused && (!errors.As(err, &refusal) || refusal.Code != CodeTLSClientCertificateRequired):
-				t.Fatalf("an access key toward mutual TLS: %v", err)
-			case !refused && (err != nil || !permit.Decision):
-				t.Fatalf("an access key toward TLS: %+v %v", permit, err)
-			}
-			_ = client.Close()
-		}
-	}
-
 	// A data plane is proved by its identifier: another resource is refused at the handshake.
-	credentials, err := CredentialsFromEnv()
+	credential, err := CredentialFromEnv()
 	if err != nil {
 		t.Fatal(err)
 	}
 	other, err := NewClient(server.https, WithCAFile(server.trust),
-		WithResource("permguard://localhost/global/local/data-plane/other"), WithCredentials(credentials), WithExpectIdentifier())
+		WithResource("permguard://localhost/global/local/data-plane/other"), WithCredential(credential), WithExpectIdentifier())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -74,7 +74,7 @@ func newConstrainedTestCA(t *testing.T, constrain func(*x509.Certificate)) *test
 		t.Fatal(err)
 	}
 	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "acme.com attestation CA"},
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "acme.com CA"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
 	}
@@ -123,8 +123,8 @@ func (ca *testCA) server(t *testing.T, uri string) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
-// attestation writes an attestation of `uri` with a key of `signer` to files, the key's mode 0600.
-func (ca *testCA) attestation(t *testing.T, directory string, signer crypto.Signer, uri string, notAfter time.Time) (string, string) {
+// credentialFiles writes a certificate of `uri` with a key of `signer` to files, the key's mode 0600.
+func (ca *testCA) credentialFiles(t *testing.T, directory string, signer crypto.Signer, uri string, notAfter time.Time) (string, string) {
 	t.Helper()
 	der := ca.issue(t, signer.Public(), uri, notAfter)
 	pkcs8, err := x509.MarshalPKCS8PrivateKey(signer)
@@ -224,27 +224,35 @@ func verifiedProof(proof, method, target, token string) (map[string]any, string,
 }
 
 // testAuthority is a Platform Plane and an Authority Plane at one TLS listener that asks for a
-// client certificate without requiring one.
+// client certificate without requiring one. Its token endpoint takes a certificate of its CA,
+// `tls_client_auth`, or a JWT, `private_key_jwt` with a DPoP proof, as the specification's does.
 type testAuthority struct {
 	t      *testing.T
 	ca     *testCA
 	server *httptest.Server
-	// regulated refuses a bearer ask, `invalid_dpop_proof`, as under `regulated`.
-	regulated bool
 	// audience overrides the token's `aud`, to give a token for another destination.
 	audience string
 	lifetime int64
 	issued   atomic.Int32
 	nonces   atomic.Int32
 	mu       sync.Mutex
-	asks     []url.Values
+	asks     []testAsk
+	// spent are the JWTs presented: a JWT is spent at `/token`, and one presented again refused.
+	spent map[string]bool
 }
 
-const testAccessKey, testSecretKey = "pgak_e2e", "pgsk_secret"
+// testAsk is what one request to the token endpoint carried.
+type testAsk struct {
+	form url.Values
+	// certificate is whether its connection showed a client certificate.
+	certificate bool
+	// proved is whether it carried a DPoP proof.
+	proved bool
+}
 
 func newTestAuthority(t *testing.T, ca *testCA) *testAuthority {
 	t.Helper()
-	authority := &testAuthority{t: t, ca: ca, lifetime: 600}
+	authority := &testAuthority{t: t, ca: ca, lifetime: 600, spent: map[string]bool{}}
 	authority.server = httptest.NewUnstartedServer(http.HandlerFunc(authority.serve))
 	authority.server.TLS = &tls.Config{
 		Certificates: []tls.Certificate{ca.server(t, "")},
@@ -259,6 +267,7 @@ func (a *testAuthority) document() []byte {
 	body := map[string]any{
 		"version": 1, "platform": "permguard://acme.com/global/eu-west-1/platform-plane",
 		"org": "acme.com", "partition": "global",
+		"infrastructure": map[string]any{"sources": []any{map[string]any{"name": "acme-ca", "kind": "x509"}}},
 		"authority": map[string]any{
 			"identifier": "permguard://acme.com/global/eu-west-1/authority-plane",
 			"url":        a.server.URL, "issuer": "https://issuer.acme.com",
@@ -298,16 +307,27 @@ func (a *testAuthority) serve(response http.ResponseWriter, request *http.Reques
 		return
 	}
 	_ = request.ParseForm()
+	certificates := request.TLS.PeerCertificates
+	proof := request.Header.Get("DPoP")
 	a.mu.Lock()
-	a.asks = append(a.asks, request.PostForm)
+	a.asks = append(a.asks, testAsk{form: request.PostForm, certificate: len(certificates) > 0, proved: proof != ""})
 	a.mu.Unlock()
 	if request.PostForm.Get("grant_type") != "client_credentials" {
 		refuse(http.StatusBadRequest, "unsupported_grant_type")
 		return
 	}
+	assertion := request.PostForm.Get("client_assertion")
+	if assertion != "" && (len(certificates) > 0 || request.PostForm.Get("client_assertion_type") != assertionType) {
+		refuse(http.StatusBadRequest, "invalid_request")
+		return
+	}
+	// A JWT's token is bound to the caller's key, always.
+	if assertion != "" && proof == "" {
+		refuse(http.StatusBadRequest, "invalid_dpop_proof")
+		return
+	}
 	confirmation := map[string]any{}
-	subject := ""
-	if proof := request.Header.Get("DPoP"); proof != "" {
+	if proof != "" {
 		claims, jkt, err := verifiedProof(proof, http.MethodPost, a.server.URL+tokenPath, "")
 		if err != nil {
 			a.t.Errorf("a proof at /token: %v", err)
@@ -322,9 +342,27 @@ func (a *testAuthority) serve(response http.ResponseWriter, request *http.Reques
 		}
 		confirmation["jkt"] = jkt
 	}
-	if certificates := request.TLS.PeerCertificates; len(certificates) > 0 {
-		if _, err := certificates[0].Verify(x509.VerifyOptions{Roots: a.ca.pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil ||
-			certificates[0].URIs[0].String() != request.PostForm.Get("client_id") {
+	var subject string
+	switch {
+	case assertion != "":
+		_, claims, ok := jwtParts(assertion)
+		a.mu.Lock()
+		replayed := a.spent[assertion]
+		a.spent[assertion] = true
+		a.mu.Unlock()
+		if !ok || replayed || claims["sub"] == nil {
+			refuse(http.StatusUnauthorized, "invalid_client")
+			return
+		}
+		subject = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/" + claims["sub"].(string)
+	case len(certificates) > 0:
+		intermediates := x509.NewCertPool()
+		for _, intermediate := range certificates[1:] {
+			intermediates.AddCert(intermediate)
+		}
+		if _, err := certificates[0].Verify(x509.VerifyOptions{
+			Roots: a.ca.pool, Intermediates: intermediates, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		}); err != nil || certificates[0].URIs[0].String() != request.PostForm.Get("client_id") {
 			refuse(http.StatusUnauthorized, "invalid_client")
 			return
 		}
@@ -333,29 +371,18 @@ func (a *testAuthority) serve(response http.ResponseWriter, request *http.Reques
 			sum := sha256.Sum256(certificates[0].Raw)
 			confirmation["x5t#S256"] = b64(sum[:])
 		}
-	} else {
-		user, password, ok := request.BasicAuth()
-		if !ok || user != testAccessKey || password != testSecretKey {
-			refuse(http.StatusUnauthorized, "invalid_client")
-			return
-		}
-		if a.regulated && len(confirmation) == 0 {
-			refuse(http.StatusBadRequest, "invalid_dpop_proof")
-			return
-		}
-		subject = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing"
+	default:
+		refuse(http.StatusUnauthorized, "invalid_client")
+		return
 	}
 	audience := request.PostForm.Get("resource")
 	if a.audience != "" {
 		audience = a.audience
 	}
-	claims := map[string]any{"iss": "https://issuer.acme.com", "sub": subject, "aud": audience}
+	claims := map[string]any{"iss": "https://issuer.acme.com", "sub": subject, "aud": audience, "cnf": confirmation}
 	tokenType := "Bearer"
-	if len(confirmation) > 0 {
-		claims["cnf"] = confirmation
-		if _, bound := confirmation["jkt"]; bound {
-			tokenType = "DPoP"
-		}
+	if _, bound := confirmation["jkt"]; bound {
+		tokenType = "DPoP"
 	}
 	header, _ := json.Marshal(map[string]string{"typ": "at+jwt", "alg": "EdDSA"})
 	payload, _ := json.Marshal(claims)
@@ -399,11 +426,8 @@ func (p *planeCheck) check(authorization, proof, method, target string, peerCert
 			return CodeUnauthenticated, ""
 		}
 		p.seen = append(p.seen, "certificate:"+b64(sum[:]))
-	case confirmation == nil:
-		if scheme != "Bearer" || proof != "" {
-			return CodeUnauthenticated, ""
-		}
-		p.seen = append(p.seen, "bearer")
+	case confirmation["jkt"] == nil:
+		return CodeUnauthenticated, ""
 	default:
 		proved, jkt, err := verifiedProof(proof, method, target, token)
 		if scheme != "DPoP" || err != nil || confirmation["jkt"] != jkt {
@@ -428,7 +452,6 @@ func (p *planeCheck) calls() []string {
 func testHTTPPlane(t *testing.T, ca *testCA, mutual bool, uri string) (string, *planeCheck) {
 	t.Helper()
 	check := &planeCheck{t: t, nonce: "replica-nonce"}
-	var base string
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == configurationPath {
 			if request.Header.Get("Authorization") != "" {
@@ -438,7 +461,7 @@ func testHTTPPlane(t *testing.T, ca *testCA, mutual bool, uri string) (string, *
 			return
 		}
 		code, nonce := check.check(request.Header.Get("Authorization"), request.Header.Get("DPoP"),
-			request.Method, base+request.URL.Path, request.TLS.PeerCertificates)
+			request.Method, "https://"+request.Host+request.URL.Path, request.TLS.PeerCertificates)
 		if nonce != "" {
 			response.Header().Set("DPoP-Nonce", nonce)
 		}
@@ -458,7 +481,6 @@ func testHTTPPlane(t *testing.T, ca *testCA, mutual bool, uri string) (string, *
 	}
 	server.StartTLS()
 	t.Cleanup(server.Close)
-	base = server.URL
 	return server.URL, check
 }
 
@@ -535,20 +557,12 @@ func (permittingPDP) GetConfiguration(context.Context, *pdpv1.GetConfigurationRe
 	return &pdpv1.GetConfigurationResponse{Interface: "permguard.api.pdp.native.v1"}, nil
 }
 
-// keyFile writes an access key's file, mode 0600.
-func keyFile(t *testing.T) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "billing.key")
-	writeFile(t, path, []byte("access_key: "+testAccessKey+"\nsecret_key: "+testSecretKey+"\n"), 0o600)
-	return path
-}
-
-// clientOf is a client of `endpoint` with `credentials`, trusting the test CA.
-func clientOf(t *testing.T, ca *testCA, authority *testAuthority, endpoint string, credentials *Credentials, more ...Option) *Client {
+// clientOf is a client of `endpoint` with `credential`, trusting the test CA.
+func clientOf(t *testing.T, ca *testCA, authority *testAuthority, endpoint string, credential Credential, more ...Option) *Client {
 	t.Helper()
 	options := append([]Option{
 		WithCAFile(ca.file),
-		WithResource(testResource), WithCredentials(credentials), WithPlatformEndpoint(authority.server.URL),
+		WithResource(testResource), WithCredential(credential), WithPlatformEndpoint(authority.server.URL),
 	}, more...)
 	client, err := NewClient(endpoint, options...)
 	if err != nil {
@@ -558,10 +572,51 @@ func clientOf(t *testing.T, ca *testCA, authority *testAuthority, endpoint strin
 	return client
 }
 
+// fromFiles is the credential of the certificate and key in `certFile` and `keyFile`.
+func fromFiles(t *testing.T, certFile, keyFile string) Credential {
+	t.Helper()
+	credential, err := CredentialFromFiles(certFile, keyFile, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return credential
+}
+
+// lastAsk is the last request the token endpoint received.
+func (a *testAuthority) lastAsk() testAsk {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.asks[len(a.asks)-1]
+}
+
 func permitted(t *testing.T, client *Client) {
 	t.Helper()
 	response, err := client.Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
 	if err != nil || !response.Decision {
 		t.Fatalf("evaluate: %+v %v", response, err)
 	}
+}
+
+// givenAccessToken is an access token for `audience`, its `cnf` the one given, until `expires`, as
+// an Authority Plane issues one elsewhere: its signature is not the client's to check.
+func givenAccessToken(audience string, confirmation map[string]any, expires time.Time) string {
+	header, _ := json.Marshal(map[string]string{"typ": "at+jwt", "alg": "EdDSA"})
+	claims, _ := json.Marshal(map[string]any{
+		"iss": "https://issuer.acme.com", "sub": "permguard://acme.com/global/eu-west-1/application/orders",
+		"aud": audience, "cnf": confirmation, "exp": expires.Unix(),
+	})
+	return b64(header) + "." + b64(claims) + ".c2lnbmF0dXJl"
+}
+
+// issuerJWT is a JWT an `oidc` Identity Source issues for `subject`, as the client presents it: a
+// compact JWS whose signature the Authority Plane checks, never the client.
+func issuerJWT(subject string) string {
+	header, _ := json.Marshal(map[string]string{"typ": "JWT", "alg": "ES256", "kid": "corp-1"})
+	jti := make([]byte, 8)
+	_, _ = rand.Read(jti)
+	claims, _ := json.Marshal(map[string]any{
+		"iss": "https://idp.acme.com", "aud": "permguard", "sub": subject, "jti": b64(jti),
+		"exp": time.Now().Add(5 * time.Minute).Unix(),
+	})
+	return b64(header) + "." + b64(claims) + ".c2lnbmF0dXJl"
 }

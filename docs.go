@@ -15,4 +15,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package permguard implements the Permguard PDP native v1 client.
+//
+// A client proves itself with one Credential, an interface it asks three questions: the
+// certificate a connection shows, the key DPoP proofs are signed with, and a token for the data
+// plane it names, bound as the listener's profile asks. The SDK builds in a certificate with its
+// key (CredentialFromFiles), an SVID of the SPIFFE Workload API (CredentialFromSPIFFE), a JWT of an
+// `oidc` Identity Source (CredentialFromJWTFile, CredentialFromJWTProvider) and a token given with
+// the key it is bound to (CredentialFromToken, CredentialFromTokenWithCertificate);
+// CredentialFromEnv takes the one PERMGUARD_CREDENTIAL_* names. A package of its own implements
+// Credential for any other, and exchanges it at the Authority Plane through TokenRequest.Endpoint.
 package permguard

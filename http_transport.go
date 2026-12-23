@@ -92,7 +92,7 @@ func (transport *httpTransport) call(
 	credential bool,
 	target any,
 ) error {
-	// The connection shows the attestation whatever the call, so a listener with mutual TLS
+	// The connection shows the certificate whatever the call, so a listener with mutual TLS
 	// answers the discovery document too; only an operation's call carries a token.
 	conn, err := transport.take(ctx, transport.auth)
 	if err != nil {
@@ -161,14 +161,14 @@ func (transport *httpTransport) call(
 	return nil
 }
 
-// take is an idle connection showing the attestation the client holds now, or a new one: a
-// connection that shows an attestation replaced since is closed, so a certificate, its token and
+// take is an idle connection showing the certificate the credential holds now, or a new one: a
+// connection that shows a certificate replaced since is closed, so a certificate, its token and
 // the connection that shows them rotate together.
 func (transport *httpTransport) take(ctx context.Context, auth authorizer) (*wireConn, error) {
-	var shown *attestation
+	var shown *Certificate
 	if auth != nil {
 		var err error
-		if shown, err = auth.attested(); err != nil {
+		if shown, err = auth.certificate(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -178,7 +178,7 @@ func (transport *httpTransport) take(ctx context.Context, auth authorizer) (*wir
 	for len(transport.idle) > 0 && kept == nil {
 		conn := transport.idle[len(transport.idle)-1]
 		transport.idle = transport.idle[:len(transport.idle)-1]
-		if conn.shown == shown {
+		if sameCertificate(conn.shown, shown) {
 			kept = conn
 		} else {
 			stale = append(stale, conn)

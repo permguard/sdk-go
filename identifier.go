@@ -39,10 +39,11 @@ const (
 	TenantApplication    = "application"
 )
 
-// The principals of a tenant, under the Authority Plane.
+// The principals of a tenant, under the Authority Plane: a person, or a tenant's automation that no
+// person runs.
 const (
-	PrincipalIdentity       = "identity"
-	PrincipalServiceAccount = "service-account"
+	PrincipalIdentity = "identity"
+	PrincipalWorkload = "workload"
 )
 
 const (
@@ -113,7 +114,7 @@ func (i Identifier) Kind() Kind { return i.kind }
 // Tenant is the tenant of a principal or of a tenant's application; empty for any other workload.
 func (i Identifier) Tenant() string { return i.tenant }
 
-// Principal is `identity` or `service-account` under the Authority Plane; empty otherwise.
+// Principal is `identity` or `workload` under the Authority Plane; empty otherwise.
 func (i Identifier) Principal() string { return i.principal }
 
 // Name is the workload's name; empty for a kind one per partition.
@@ -255,10 +256,10 @@ func checkPrefixTail(text string, kind Kind, tail []string) error {
 		}
 		return nil
 	}
-	if len(tail) == 2 || (len(tail) == 3 && (tail[2] == PrincipalIdentity || tail[2] == PrincipalServiceAccount)) {
+	if len(tail) == 2 || (len(tail) == 3 && (tail[2] == PrincipalIdentity || tail[2] == PrincipalWorkload)) {
 		return nil
 	}
-	return invalidIdentifier(text, "a tenant's principals are `identity` or `service-account`")
+	return invalidIdentifier(text, "a tenant's principals are `identity` or `workload`")
 }
 
 // Reference names what a Plane holds: its identifier, then a tenant, then, under a Control or
@@ -436,9 +437,9 @@ func identifierOf(text, org string, segments []string) (Identifier, error) {
 	switch {
 	case kind == KindAuthorityPlane && len(tail) == 4:
 		if tail[0] != "tenants" || !isTenant(tail[1]) ||
-			(tail[2] != PrincipalIdentity && tail[2] != PrincipalServiceAccount) || !isName(tail[3]) {
+			(tail[2] != PrincipalIdentity && tail[2] != PrincipalWorkload) || !isName(tail[3]) {
 			return Identifier{}, invalidIdentifier(text,
-				"a principal is `authority-plane/tenants/{tenant}/identity/{name}` or `…/service-account/{name}`")
+				"a principal is `authority-plane/tenants/{tenant}/identity/{name}` or `…/workload/{name}`")
 		}
 		identifier.tenant, identifier.principal, identifier.name = tail[1], tail[2], tail[3]
 	case kind == KindApplication && len(tail) == 3:

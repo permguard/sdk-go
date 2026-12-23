@@ -11,10 +11,8 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
@@ -31,23 +29,20 @@ func refusalCode(err error) string {
 	return ""
 }
 
-// SDKs, Token profiles: an attestation's token toward a listener that asks for no certificate is
+// SDKs, Token profiles: a certificate's token toward a listener that asks for no certificate is
 // bound to its key, `token_type` DPoP and `cnf.jkt`, asked with a proof at the token endpoint and
 // sent with one on every call; each proof follows its replica's nonce, refused once and signed
 // again on the same connection. The token is held while it serves: two calls, one token.
-func TestAnAttestationTokenTowardATLSListenerIsBoundToItsKeyWithDPoP(t *testing.T) {
+func TestACertificatesTokenTowardATLSListenerIsBoundToItsKeyWithDPoP(t *testing.T) {
 	ca := newTestCA(t)
 	for name, plane := range testPlanes {
 		t.Run(name, func(t *testing.T) {
 			authority := newTestAuthority(t, ca)
 			endpoint, check := plane(t, ca, false)
 			key := newECKey(t)
-			certFile, keyFile := ca.attestation(t, t.TempDir(), key, testOrders, time.Now().Add(time.Hour))
-			credentials, err := CredentialsFromFiles(certFile, keyFile)
-			if err != nil {
-				t.Fatal(err)
-			}
-			client := clientOf(t, ca, authority, endpoint, credentials)
+			certFile, keyFile := ca.credentialFiles(t, t.TempDir(), key, testOrders, time.Now().Add(time.Hour))
+			credential := fromFiles(t, certFile, keyFile)
+			client := clientOf(t, ca, authority, endpoint, credential)
 			permitted(t, client)
 			permitted(t, client)
 			proof, _ := newProofKey(key)
@@ -57,9 +52,9 @@ func TestAnAttestationTokenTowardATLSListenerIsBoundToItsKeyWithDPoP(t *testing.
 			if authority.issued.Load() != 1 || authority.nonces.Load() != 1 {
 				t.Fatalf("tokens issued %d, nonces asked %d", authority.issued.Load(), authority.nonces.Load())
 			}
-			ask := authority.asks[len(authority.asks)-1]
-			if ask.Get("client_id") != testOrders || ask.Get("resource") != testResource {
-				t.Fatalf("the token was asked as %v", ask)
+			ask := authority.lastAsk()
+			if ask.form.Get("client_id") != testOrders || ask.form.Get("resource") != testResource || !ask.certificate || !ask.proved {
+				t.Fatalf("the token was asked as %+v", ask)
 			}
 			if _, err := client.GetConfiguration(context.Background()); err != nil {
 				t.Fatal(err)
@@ -68,20 +63,17 @@ func TestAnAttestationTokenTowardATLSListenerIsBoundToItsKeyWithDPoP(t *testing.
 	}
 }
 
-// SDKs, Token profiles: toward a listener that asks for a certificate, the attestation's token is
+// SDKs, Token profiles: toward a listener that asks for a certificate, the certificate's token is
 // bound to the certificate, `cnf.x5t#S256`, and sent as a bearer beside it, without a proof.
-func TestAnAttestationTokenTowardAMutualTLSListenerIsBoundToItsCertificate(t *testing.T) {
+func TestACertificatesTokenTowardAMutualTLSListenerIsBoundToItsCertificate(t *testing.T) {
 	ca := newTestCA(t)
 	for name, plane := range testPlanes {
 		t.Run(name, func(t *testing.T) {
 			authority := newTestAuthority(t, ca)
 			endpoint, check := plane(t, ca, true)
-			certFile, keyFile := ca.attestation(t, t.TempDir(), newECKey(t), testOrders, time.Now().Add(time.Hour))
-			credentials, err := CredentialsFromFiles(certFile, keyFile)
-			if err != nil {
-				t.Fatal(err)
-			}
-			permitted(t, clientOf(t, ca, authority, endpoint, credentials))
+			certFile, keyFile := ca.credentialFiles(t, t.TempDir(), newECKey(t), testOrders, time.Now().Add(time.Hour))
+			credential := fromFiles(t, certFile, keyFile)
+			permitted(t, clientOf(t, ca, authority, endpoint, credential))
 			if calls := check.calls(); len(calls) != 1 || !strings.HasPrefix(calls[0], "certificate:") {
 				t.Fatalf("the plane saw %v", calls)
 			}
@@ -92,58 +84,6 @@ func TestAnAttestationTokenTowardAMutualTLSListenerIsBoundToItsCertificate(t *te
 	}
 }
 
-// SDKs, Who can use mTLS, Example 4: an access key gets a bearer toward a TLS listener; toward one
-// that asks for a certificate it is refused before anything is sent, naming the listener and what
-// to do.
-func TestAnAccessKeyIsABearerTowardTLSAndRefusedTowardMutualTLS(t *testing.T) {
-	ca := newTestCA(t)
-	for name, plane := range testPlanes {
-		t.Run(name, func(t *testing.T) {
-			authority := newTestAuthority(t, ca)
-			credentials, err := CredentialsFromSecretKeyFile(keyFile(t))
-			if err != nil {
-				t.Fatal(err)
-			}
-			endpoint, check := plane(t, ca, false)
-			permitted(t, clientOf(t, ca, authority, endpoint, credentials))
-			if calls := check.calls(); len(calls) != 1 || calls[0] != "bearer" {
-				t.Fatalf("the plane saw %v", calls)
-			}
-			endpoint, check = plane(t, ca, true)
-			_, err = clientOf(t, ca, authority, endpoint, credentials).Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
-			if refusalCode(err) != CodeTLSClientCertificateRequired || !strings.Contains(err.Error(), "access key") {
-				t.Fatalf("an access key toward mutual TLS: %v", err)
-			}
-			if len(check.calls()) != 0 || authority.issued.Load() != 1 {
-				t.Fatalf("something was sent: %v, %d tokens", check.calls(), authority.issued.Load())
-			}
-		})
-	}
-}
-
-// Token profiles, DPoP: "an access key whose client bound a key". An Authority Plane that binds
-// every token refuses a bearer ask `invalid_dpop_proof`: the client binds a key of its own, kept in
-// memory, and asks again with a proof; the token is a DPoP one, proved on every call.
-func TestAnAccessKeyBindsAKeyWhenTheAuthorityPlaneRequiresOne(t *testing.T) {
-	ca := newTestCA(t)
-	authority := newTestAuthority(t, ca)
-	authority.regulated = true
-	credentials, err := CredentialsFromSecretKeyFile(keyFile(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	endpoint, check := testHTTPPlane(t, ca, false, "")
-	client := clientOf(t, ca, authority, endpoint, credentials)
-	permitted(t, client)
-	permitted(t, client)
-	if calls := check.calls(); len(calls) != 2 || !strings.HasPrefix(calls[0], "dpop:") || calls[0] != calls[1] {
-		t.Fatalf("the plane saw %v", calls)
-	}
-	if authority.issued.Load() != 1 {
-		t.Fatalf("%d tokens issued", authority.issued.Load())
-	}
-}
-
 // SEC-004 and SEC-017, the client's part: a token is never sent as another profile than the one
 // asked. A token for another destination, of another type or bound otherwise, is refused,
 // `unauthenticated`, and nothing reaches the Data Plane.
@@ -151,13 +91,10 @@ func TestSec017ATokenThatIsNotTheOneAskedIsNeverSent(t *testing.T) {
 	ca := newTestCA(t)
 	authority := newTestAuthority(t, ca)
 	authority.audience = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02"
-	certFile, keyFile := ca.attestation(t, t.TempDir(), newECKey(t), testOrders, time.Now().Add(time.Hour))
-	credentials, err := CredentialsFromFiles(certFile, keyFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	certFile, keyFile := ca.credentialFiles(t, t.TempDir(), newECKey(t), testOrders, time.Now().Add(time.Hour))
+	credential := fromFiles(t, certFile, keyFile)
 	endpoint, check := testHTTPPlane(t, ca, false, "")
-	_, err = clientOf(t, ca, authority, endpoint, credentials).Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
+	_, err := clientOf(t, ca, authority, endpoint, credential).Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
 	if refusalCode(err) != CodeUnauthenticated || !strings.Contains(err.Error(), "not for "+testResource) {
 		t.Fatalf("a token for another destination: %v", err)
 	}
@@ -165,31 +102,38 @@ func TestSec017ATokenThatIsNotTheOneAskedIsNeverSent(t *testing.T) {
 		t.Fatalf("the plane saw %v", check.calls())
 	}
 
-	source := &tokenSource{credentials: credentials, held: map[heldKey]issued{}}
-	attested, _ := credentials.attestation.current()
+	certificate, err := credential.Certificate(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
 	header := b64([]byte(`{"typ":"at+jwt","alg":"EdDSA"}`))
 	token := func(claims string) string { return header + "." + b64([]byte(claims)) + ".c2ln" }
-	sum := sha256.Sum256(attested.certificate.Certificate[0])
-	certificateBound := `{"iss":"i","aud":"` + testResource + `","cnf":{"x5t#S256":"` + b64(sum[:]) + `"}}`
-	keyBound := `{"iss":"i","aud":"` + testResource + `","cnf":{"jkt":"` + attested.proof.jkt + `"}}`
+	certificateBound := `{"iss":"i","aud":"` + testResource + `","cnf":{"x5t#S256":"` + certificate.X5t() + `"}}`
+	keyBound := `{"iss":"i","aud":"` + testResource + `","cnf":{"jkt":"` + certificate.proof.JKT() + `"}}`
+	both := `{"iss":"i","aud":"` + testResource + `","cnf":{"jkt":"` + certificate.proof.JKT() + `","x5t#S256":"` + certificate.X5t() + `"}}`
+	endpointOf := func(binding Binding) *TokenEndpoint {
+		return &TokenEndpoint{resource: testResource, binding: binding, certificate: certificate, proofKey: certificate.proof}
+	}
 	for _, refused := range []struct {
 		answer tokenAnswer
-		asked  profile
+		asked  Binding
 	}{
-		{tokenAnswer{AccessToken: token(certificateBound), TokenType: "Bearer"}, profileDPoP},
-		{tokenAnswer{AccessToken: token(keyBound), TokenType: "Bearer"}, profileDPoP},
-		{tokenAnswer{AccessToken: token(keyBound), TokenType: "DPoP"}, profileCertificate},
-		{tokenAnswer{AccessToken: token(`{"iss":"i","aud":"` + testResource + `"}`), TokenType: "Bearer"}, profileCertificate},
-		{tokenAnswer{AccessToken: token(certificateBound), TokenType: "Bearer"}, profileBearer},
-		{tokenAnswer{AccessToken: token(`{"iss":"another","aud":"` + testResource + `","cnf":{"x5t#S256":"` + b64(sum[:]) + `"}}`), TokenType: "Bearer"}, profileCertificate},
-		{tokenAnswer{AccessToken: "not.a.jwt", TokenType: "Bearer"}, profileCertificate},
+		{tokenAnswer{AccessToken: token(certificateBound), TokenType: "Bearer"}, BindingDPoP},
+		{tokenAnswer{AccessToken: token(keyBound), TokenType: "Bearer"}, BindingDPoP},
+		{tokenAnswer{AccessToken: token(certificateBound), TokenType: "DPoP"}, BindingDPoP},
+		{tokenAnswer{AccessToken: token(keyBound), TokenType: "DPoP"}, BindingCertificate},
+		{tokenAnswer{AccessToken: token(both), TokenType: "Bearer"}, BindingCertificate},
+		{tokenAnswer{AccessToken: token(`{"iss":"i","aud":"` + testResource + `"}`), TokenType: "Bearer"}, BindingCertificate},
+		{tokenAnswer{AccessToken: token(`{"iss":"another","aud":"` + testResource + `","cnf":{"x5t#S256":"` + certificate.X5t() + `"}}`), TokenType: "Bearer"}, BindingCertificate},
+		{tokenAnswer{AccessToken: "not.a.jwt", TokenType: "Bearer"}, BindingCertificate},
 	} {
-		if err := source.check(refused.answer, refused.asked, attested, testResource, "i"); refusalCode(err) != CodeUnauthenticated {
-			t.Errorf("%s asked as %d: %v", refused.answer.TokenType, refused.asked, err)
+		if _, err := endpointOf(refused.asked).check(refused.answer, certificate, "i"); refusalCode(err) != CodeUnauthenticated {
+			t.Errorf("%s asked as %s: %v", refused.answer.TokenType, refused.asked, err)
 		}
 	}
-	if err := source.check(tokenAnswer{AccessToken: token(keyBound), TokenType: "DPoP"}, profileDPoP, attested, testResource, "i"); err != nil {
-		t.Errorf("the token asked: %v", err)
+	if checked, err := endpointOf(BindingDPoP).check(tokenAnswer{AccessToken: token(keyBound), TokenType: "DPoP"}, certificate, "i"); err != nil ||
+		checked.Type != TokenTypeDPoP || checked.Bound != certificate.proof.JKT() {
+		t.Errorf("the token asked: %+v %v", checked, err)
 	}
 }
 
@@ -203,14 +147,11 @@ func TestSec020ACertificateItsTokenAndItsConnectionRotateTogether(t *testing.T) 
 			authority := newTestAuthority(t, ca)
 			endpoint, check := plane(t, ca, true)
 			directory := t.TempDir()
-			certFile, keyFile := ca.attestation(t, directory, newECKey(t), testOrders, time.Now().Add(time.Hour))
-			credentials, err := CredentialsFromFiles(certFile, keyFile)
-			if err != nil {
-				t.Fatal(err)
-			}
-			client := clientOf(t, ca, authority, endpoint, credentials)
+			certFile, keyFile := ca.credentialFiles(t, directory, newECKey(t), testOrders, time.Now().Add(time.Hour))
+			credential := fromFiles(t, certFile, keyFile)
+			client := clientOf(t, ca, authority, endpoint, credential)
 			permitted(t, client)
-			ca.attestation(t, directory, newECKey(t), testOrders, time.Now().Add(time.Hour))
+			ca.credentialFiles(t, directory, newECKey(t), testOrders, time.Now().Add(time.Hour))
 			time.Sleep(rereadEvery + 100*time.Millisecond)
 			permitted(t, client)
 			calls := check.calls()
@@ -221,20 +162,17 @@ func TestSec020ACertificateItsTokenAndItsConnectionRotateTogether(t *testing.T) 
 	}
 }
 
-// Run a Plane with its attestation, Certificate expired: no new token is asked with an attestation
+// Run a Plane with its credential, Certificate expired: no new token is asked with a certificate
 // past its `notAfter`, and no token held outlives it.
-func TestNoTokenIsAskedWithAnExpiredAttestation(t *testing.T) {
+func TestNoTokenIsAskedWithAnExpiredCertificate(t *testing.T) {
 	ca := newTestCA(t)
 	authority := newTestAuthority(t, ca)
-	certFile, keyFile := ca.attestation(t, t.TempDir(), newECKey(t), testOrders, time.Now().Add(-time.Minute))
-	credentials, err := CredentialsFromFiles(certFile, keyFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	certFile, keyFile := ca.credentialFiles(t, t.TempDir(), newECKey(t), testOrders, time.Now().Add(-time.Minute))
+	credential := fromFiles(t, certFile, keyFile)
 	endpoint, _ := testHTTPPlane(t, ca, false, "")
-	_, err = clientOf(t, ca, authority, endpoint, credentials).Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
+	_, err := clientOf(t, ca, authority, endpoint, credential).Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
 	if refusalCode(err) != CodeUsage || !strings.Contains(err.Error(), "expired") || authority.issued.Load() != 0 {
-		t.Fatalf("an expired attestation: %v", err)
+		t.Fatalf("an expired certificate: %v", err)
 	}
 }
 
@@ -242,19 +180,16 @@ func TestNoTokenIsAskedWithAnExpiredAttestation(t *testing.T) {
 // held token serves until then, and is still sent, until it ends, while no other can be had.
 func TestATokenIsRenewedWhenAThirdOfItsLifetimeIsLeft(t *testing.T) {
 	now := time.Now()
-	held := issued{expiresAt: now.Add(600 * time.Second), ahead: 200 * time.Second}
+	held := held{token: Token{ExpiresAt: now.Add(600 * time.Second)}, ahead: 200 * time.Second}
 	if !held.serves(now.Add(399*time.Second)) || held.serves(now.Add(400*time.Second)) || !held.valid(now.Add(599*time.Second)) {
 		t.Fatal("a ten-minute token is renewed with 200 seconds left")
 	}
 	ca := newTestCA(t)
 	authority := newTestAuthority(t, ca)
 	authority.lifetime = 3
-	credentials, err := CredentialsFromSecretKeyFile(keyFile(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	certFile, keyFile := ca.credentialFiles(t, t.TempDir(), newECKey(t), testOrders, time.Now().Add(time.Hour))
 	endpoint, _ := testHTTPPlane(t, ca, false, "")
-	client := clientOf(t, ca, authority, endpoint, credentials)
+	client := clientOf(t, ca, authority, endpoint, fromFiles(t, certFile, keyFile))
 	permitted(t, client)
 	permitted(t, client)
 	time.Sleep(2100 * time.Millisecond)
@@ -264,78 +199,17 @@ func TestATokenIsRenewedWhenAThirdOfItsLifetimeIsLeft(t *testing.T) {
 	}
 }
 
-// SDKs, Token (as today): a token given by the caller is sent as it is, a bearer, over TLS only:
-// never over a connection in the clear, and never toward a listener that asks for a certificate.
-func TestAGivenTokenIsABearerOverTLSOnly(t *testing.T) {
-	ca := newTestCA(t)
-	credentials, err := CredentialsFromToken("eyJ0eXAiOiJhdCtqd3QifQ.eyJhdWQiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2RhdGEtcGxhbmUvYmlsbGluZy1kcC0wMSJ9.c2ln")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, endpoint := range []string{"http://127.0.0.1:7443", "grpc://127.0.0.1:7443"} {
-		if _, err := NewClient(endpoint, WithCredentials(credentials)); refusalCode(err) != CodeUsage {
-			t.Fatalf("%s: a token over the clear: %v", endpoint, err)
-		}
-	}
-	trust := WithCAFile(ca.file)
-	endpoint, check := testHTTPPlane(t, ca, false, "")
-	client, err := NewClient(endpoint, trust, WithResource(testResource), WithCredentials(credentials))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-	permitted(t, client)
-	if calls := check.calls(); len(calls) != 1 || calls[0] != "bearer" {
-		t.Fatalf("the plane saw %v", calls)
-	}
-	endpoint, _ = testHTTPPlane(t, ca, true, "")
-	mutual, err := NewClient(endpoint, trust, WithResource(testResource), WithCredentials(credentials))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mutual.Close()
-	if _, err := mutual.Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"}); refusalCode(err) != CodeTLSClientCertificateRequired {
-		t.Fatalf("a token toward mutual TLS: %v", err)
-	}
-	if _, err := CredentialsFromToken("two words"); refusalCode(err) != CodeUsage {
-		t.Fatalf("a token of two words: %v", err)
-	}
-	// A given token is a bearer for one data plane: the resource is required, and the token must
-	// be an access token, bound to no key, whose audience is the resource.
-	segment := func(value string) string { return base64.RawURLEncoding.EncodeToString([]byte(value)) }
-	for name, given := range map[string]string{
-		"another audience": segment(`{"typ":"at+jwt"}`) + "." + segment(`{"aud":"permguard://acme.com/global/eu-west-1/data-plane/other"}`) + ".c2ln",
-		"bound to a key":   segment(`{"typ":"at+jwt"}`) + "." + segment(`{"aud":"`+testResource+`","cnf":{"jkt":"x"}}`) + ".c2ln",
-		"no access token":  segment(`{"typ":"JWT"}`) + "." + segment(`{"aud":"`+testResource+`"}`) + ".c2ln",
-		"no JWT":           "opaque-token",
-	} {
-		token, err := CredentialsFromToken(given)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := NewClient(endpoint, trust, WithResource(testResource), WithCredentials(token)); refusalCode(err) != CodeUsage {
-			t.Errorf("%s: %v", name, err)
-		}
-	}
-	if _, err := NewClient(endpoint, trust, WithCredentials(credentials)); refusalCode(err) != CodeUsage {
-		t.Errorf("a given token without the resource: %v", err)
-	}
-}
-
 // SDKs, `expect_identifier`: the client checks that the server's URI SAN equals the resource, so a
-// decision provably comes from that Data Plane; a server attested as another is refused.
+// decision provably comes from that Data Plane; a server whose certificate names another is refused.
 func TestTheServerIsProvedToBeTheResourceWhenAsked(t *testing.T) {
 	ca := newTestCA(t)
 	authority := newTestAuthority(t, ca)
-	certFile, keyFile := ca.attestation(t, t.TempDir(), newECKey(t), testOrders, time.Now().Add(time.Hour))
-	credentials, err := CredentialsFromFiles(certFile, keyFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	certFile, keyFile := ca.credentialFiles(t, t.TempDir(), newECKey(t), testOrders, time.Now().Add(time.Hour))
+	credential := fromFiles(t, certFile, keyFile)
 	proved, _ := testHTTPPlane(t, ca, false, testResource)
-	permitted(t, clientOf(t, ca, authority, proved, credentials, WithExpectIdentifier()))
+	permitted(t, clientOf(t, ca, authority, proved, credential, WithExpectIdentifier()))
 	other, check := testHTTPPlane(t, ca, false, "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02")
-	_, err = clientOf(t, ca, authority, other, credentials, WithExpectIdentifier()).Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
+	_, err := clientOf(t, ca, authority, other, credential, WithExpectIdentifier()).Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
 	var refusal *Refusal
 	if !errors.As(err, &refusal) || refusal.Class != ClassConflict || refusal.Code != CodeIdentityMismatch ||
 		!strings.Contains(err.Error(), "is not "+testResource) || len(check.calls()) != 0 {
@@ -343,7 +217,7 @@ func TestTheServerIsProvedToBeTheResourceWhenAsked(t *testing.T) {
 	}
 	// Over gRPC too: the channel's own handshake refuses a server that names no such URI SAN.
 	unnamed, grpcCheck := testGRPCPlane(t, ca, false)
-	_, err = clientOf(t, ca, authority, unnamed, credentials, WithExpectIdentifier()).Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
+	_, err = clientOf(t, ca, authority, unnamed, credential, WithExpectIdentifier()).Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
 	if !errors.As(err, &refusal) || refusal.Class != ClassConflict || refusal.Code != CodeIdentityMismatch || len(grpcCheck.calls()) != 0 {
 		t.Fatalf("another data plane over gRPC: %v", err)
 	}
@@ -352,20 +226,20 @@ func TestTheServerIsProvedToBeTheResourceWhenAsked(t *testing.T) {
 	}
 }
 
-// A client that gets its tokens names the data plane they are for, and reaches its Platform Plane
-// over https; a resource of another kind is refused.
-func TestAClientThatGetsTokensNamesItsResourceAndItsPlatformPlane(t *testing.T) {
-	credentials, err := CredentialsFromSecretKeyFile(keyFile(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+// A client with a credential names the data plane its tokens are for, and, when it names its
+// Platform Plane, reaches it over https; a resource of another kind is refused. A credential that
+// exchanges at the token endpoint without a Platform Plane named is refused at its first call,
+// naming the variable, before anything reaches the data plane.
+func TestAClientWithACredentialNamesItsResourceAndItsPlatformPlane(t *testing.T) {
+	ca := newTestCA(t)
+	certFile, keyFile := ca.credentialFiles(t, t.TempDir(), newECKey(t), testOrders, time.Now().Add(time.Hour))
+	credential := fromFiles(t, certFile, keyFile)
 	t.Setenv(EnvPlatformEndpoint, "")
 	for _, options := range [][]Option{
-		{WithCredentials(credentials), WithPlatformEndpoint("https://platform.acme.com:11443")},
-		{WithCredentials(credentials), WithResource(testResource)},
-		{WithCredentials(credentials), WithResource(testResource), WithPlatformEndpoint("http://platform.acme.com:11443")},
+		{WithCredential(credential), WithPlatformEndpoint("https://platform.acme.com:11443")},
+		{WithCredential(credential), WithResource(testResource), WithPlatformEndpoint("http://platform.acme.com:11443")},
 		{
-			WithCredentials(credentials), WithResource("permguard://acme.com/global/eu-west-1/control-plane/billing"),
+			WithCredential(credential), WithResource("permguard://acme.com/global/eu-west-1/control-plane/billing"),
 			WithPlatformEndpoint("https://platform.acme.com:11443"),
 		},
 	} {
@@ -373,8 +247,21 @@ func TestAClientThatGetsTokensNamesItsResourceAndItsPlatformPlane(t *testing.T) 
 			t.Errorf("refused: %v", err)
 		}
 	}
+	if _, err := NewClient("http://dp-01.billing.acme.internal:7443", WithCredential(credential), WithResource(testResource)); refusalCode(err) != CodeUsage {
+		t.Errorf("a credential over the clear: %v", err)
+	}
 	if _, err := NewClient("https://dp-01.billing.acme.internal:7443", WithResource("permguard://acme.com/global/eu-west-1/data-plane/")); refusalCode(err) != CodeInvalidArgument {
 		t.Errorf("a prefix as the resource: %v", err)
+	}
+	endpoint, check := testHTTPPlane(t, ca, false, "")
+	client, err := NewClient(endpoint, WithCAFile(ca.file), WithResource(testResource), WithCredential(credential))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	_, err = client.Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
+	if refusalCode(err) != CodeUsage || !strings.Contains(err.Error(), EnvPlatformEndpoint) || len(check.calls()) != 0 {
+		t.Fatalf("no Platform Plane named: %v", err)
 	}
 	empty := filepath.Join(t.TempDir(), "empty.pem")
 	writeFile(t, empty, []byte("no certificate"), 0o644)
@@ -383,7 +270,7 @@ func TestAClientThatGetsTokensNamesItsResourceAndItsPlatformPlane(t *testing.T) 
 	}
 }
 
-// Attestation, 1. Create the CA (D-1141): a CA file holding an authority that constrains URI
+// Credentials, 1. Create the CA (D-1141): a CA file holding an authority that constrains URI
 // names, permitted or excluded, is refused before any connection, naming the file and the DNS
 // form; a CA constrained to DNS names is trusted as any other, and a call goes through it.
 func TestACAFileThatConstrainsURINamesIsRefused(t *testing.T) {
@@ -406,7 +293,12 @@ func TestACAFileThatConstrainsURINamesIsRefused(t *testing.T) {
 		ca.PermittedDNSDomainsCritical = true
 		ca.PermittedDNSDomains = []string{"localhost"}
 	})
-	credentials, err := CredentialsFromToken("eyJ0eXAiOiJhdCtqd3QifQ.eyJhdWQiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2RhdGEtcGxhbmUvYmlsbGluZy1kcC0wMSJ9.c2ln")
+	// A token given with its key: the data plane is reached without an Authority Plane.
+	key, err := GenerateProofKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	given, err := CredentialFromToken(givenAccessToken(testResource, map[string]any{"jkt": key.JKT()}, time.Now().Add(time.Hour)), key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,7 +306,7 @@ func TestACAFileThatConstrainsURINamesIsRefused(t *testing.T) {
 	// identifier as its URI SAN, which a DNS subtree leaves alone: proved with WithExpectIdentifier.
 	endpoint, _ := testHTTPPlane(t, ca, false, testResource)
 	client, err := NewClient(strings.Replace(endpoint, "127.0.0.1", "localhost", 1), WithCAFile(ca.file),
-		WithResource(testResource), WithExpectIdentifier(), WithCredentials(credentials))
+		WithResource(testResource), WithExpectIdentifier(), WithCredential(given))
 	if err != nil {
 		t.Fatalf("a CA constrained to DNS names: %v", err)
 	}
@@ -427,102 +319,26 @@ func TestACAFileThatConstrainsURINamesIsRefused(t *testing.T) {
 	}
 }
 
-// SDKs: the credential from the environment, the one it names, never two; an access key's file
-// and an attestation's key are refused when others may read them.
-func TestCredentialsFromTheEnvironment(t *testing.T) {
+// The key is the identity: a credential's key is its certificate's, and its certificate names
+// exactly one URI, the identifier its Identity Source maps.
+func TestACertificateIsOneIdentifierAndTheKeyOfItsCertificate(t *testing.T) {
 	ca := newTestCA(t)
 	directory := t.TempDir()
-	certFile, keyFile_ := ca.attestation(t, directory, newECKey(t), testOrders, time.Now().Add(time.Hour))
-	secret := keyFile(t)
-	clear := func() {
-		for _, name := range []string{EnvSecretKeyFile, EnvTLSCertFile, EnvTLSKeyFile, EnvSPIFFESocket} {
-			t.Setenv(name, "")
-		}
-	}
-	clear()
-	if _, err := CredentialsFromEnv(); refusalCode(err) != CodeUsage {
-		t.Fatalf("no credential: %v", err)
-	}
-	t.Setenv(EnvSecretKeyFile, secret)
-	if credentials, err := CredentialsFromEnv(); err != nil || credentials.keyFile != secret {
-		t.Fatalf("an access key: %v", err)
-	}
-	t.Setenv(EnvTLSCertFile, certFile)
-	t.Setenv(EnvTLSKeyFile, keyFile_)
-	if _, err := CredentialsFromEnv(); refusalCode(err) != CodeUsage || !strings.Contains(err.Error(), "more than one") {
-		t.Fatalf("two credentials: %v", err)
-	}
-	clear()
-	t.Setenv(EnvTLSCertFile, certFile)
-	t.Setenv(EnvTLSKeyFile, keyFile_)
-	credentials, err := CredentialsFromEnv()
-	if err != nil || credentials.attestation == nil || strings.Contains(credentials.String(), "PRIVATE") {
-		t.Fatalf("an attestation: %v", err)
-	}
-	clear()
-	t.Setenv(EnvTLSCertFile, certFile)
-	if _, err := CredentialsFromEnv(); refusalCode(err) != CodeUsage {
-		t.Fatalf("a certificate without its key: %v", err)
-	}
-	clear()
-	t.Setenv(EnvSPIFFESocket, "unix:///run/spire/sockets/agent.sock")
-	t.Setenv(EnvSecretKeyFile, secret)
-	if _, err := CredentialsFromEnv(); refusalCode(err) != CodeUsage {
-		t.Fatalf("an SVID beside an access key: %v", err)
-	}
-
-	if err := os.Chmod(secret, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := CredentialsFromSecretKeyFile(secret); refusalCode(err) != CodeUsage ||
-		!strings.Contains(err.Error(), "the secret key file "+secret+": may be read by others than its owner: chmod 600 it") {
-		t.Fatalf("a key file others read: %v", err)
-	}
-	// The CLI's rule: the reader's own file is named, not linked to.
-	if err := os.Chmod(secret, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	linked := filepath.Join(directory, "linked.key")
-	if err := os.Symlink(secret, linked); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := CredentialsFromSecretKeyFile(linked); refusalCode(err) != CodeUsage ||
-		!strings.Contains(err.Error(), "is a link: name the file itself") {
-		t.Fatalf("a key file reached through a link: %v", err)
-	}
-	if err := os.Chmod(keyFile_, 0o640); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := CredentialsFromFiles(certFile, keyFile_); refusalCode(err) != CodeUsage {
-		t.Fatalf("an attestation key others read: %v", err)
-	}
-	notAKey := filepath.Join(directory, "empty.key")
-	writeFile(t, notAKey, []byte("secret_key: nothing\n"), 0o600)
-	if _, err := CredentialsFromSecretKeyFile(notAKey); refusalCode(err) != CodeUsage {
-		t.Fatalf("a file without an access key: %v", err)
-	}
-}
-
-// The key is the identity: an attestation's key is its certificate's, and its certificate names
-// exactly one URI, the workload's identifier.
-func TestAnAttestationIsOneIdentifierAndTheKeyOfItsCertificate(t *testing.T) {
-	ca := newTestCA(t)
-	directory := t.TempDir()
-	certFile, _ := ca.attestation(t, directory, newECKey(t), testOrders, time.Now().Add(time.Hour))
-	_, otherKey := ca.attestation(t, t.TempDir(), newECKey(t), testOrders, time.Now().Add(time.Hour))
-	if _, err := CredentialsFromFiles(certFile, otherKey); refusalCode(err) != CodeUsage || !strings.Contains(err.Error(), "not the key") {
+	certFile, _ := ca.credentialFiles(t, directory, newECKey(t), testOrders, time.Now().Add(time.Hour))
+	_, otherKey := ca.credentialFiles(t, t.TempDir(), newECKey(t), testOrders, time.Now().Add(time.Hour))
+	if _, err := CredentialFromFiles(certFile, otherKey, ""); refusalCode(err) != CodeUsage || !strings.Contains(err.Error(), "not the key") {
 		t.Fatalf("another key: %v", err)
 	}
-	certFile, keyFile_ := ca.attestation(t, directory, newECKey(t), "", time.Now().Add(time.Hour))
-	if _, err := CredentialsFromFiles(certFile, keyFile_); refusalCode(err) != CodeUsage || !strings.Contains(err.Error(), "URI SAN") {
+	certFile, keyFile_ := ca.credentialFiles(t, directory, newECKey(t), "", time.Now().Add(time.Hour))
+	if _, err := CredentialFromFiles(certFile, keyFile_, ""); refusalCode(err) != CodeUsage || !strings.Contains(err.Error(), "URI SAN") {
 		t.Fatalf("no URI SAN: %v", err)
 	}
-	if _, err := CredentialsFromFiles("", keyFile_); refusalCode(err) != CodeUsage {
+	if _, err := CredentialFromFiles("", keyFile_, ""); refusalCode(err) != CodeUsage {
 		t.Fatalf("no certificate: %v", err)
 	}
 }
 
-// ARCH-004, the client's part: a DPoP proof is RFC 9449's, signed with the attestation's key of
+// ARCH-004, the client's part: a DPoP proof is RFC 9449's, signed with the credential's key of
 // each kind a proof is signed with, its `jwk` the public key whose RFC 7638 thumbprint is `cnf.jkt`,
 // and its `htu` the URL without query.
 func TestArch004AProofIsRFC9449sForEveryKindOfKey(t *testing.T) {
@@ -554,8 +370,8 @@ func TestArch004AProofIsRFC9449sForEveryKindOfKey(t *testing.T) {
 }
 
 // Platform Plane: the document a Platform Plane serves reads, its digest the RFC 8785 one; a
-// document with another digest, a member the contract does not name, or a Plane of another kind or
-// partition is no document.
+// document with another digest, a member the contract does not name, no infrastructure's source,
+// one of another kind or named twice, or a Plane of another kind or partition is no document.
 func TestThePlatformPlanesDocumentIsCheckedWhole(t *testing.T) {
 	served, err := os.ReadFile(filepath.Join("testdata", "platform", "document.json"))
 	if err != nil {
@@ -568,7 +384,10 @@ func TestThePlatformPlanesDocumentIsCheckedWhole(t *testing.T) {
 		t.Fatalf("the served document: %s", why)
 	}
 	for name, tampered := range map[string]string{
-		"digest":    strings.Replace(string(served), `"digest":"sha256:3`, `"digest":"sha256:4`, 1),
+		"digest":    strings.Replace(string(served), `"digest":"sha256:8`, `"digest":"sha256:9`, 1),
+		"no source": strings.Replace(string(served), `"sources":[{"kind":"x509","name":"local"}]`, `"sources":[]`, 1),
+		"a kind":    strings.Replace(string(served), `"kind":"x509"`, `"kind":"oidc"`, 1),
+		"twice":     strings.Replace(string(served), `{"kind":"x509","name":"local"}`, `{"kind":"x509","name":"local"},{"kind":"spiffe","name":"local"}`, 1),
 		"member":    strings.Replace(string(served), `"version":1`, `"version":1,"secret":"x"`, 1),
 		"kind":      strings.Replace(string(served), `local/authority-plane"`, `local/audit-plane"`, 1),
 		"partition": strings.Replace(string(served), `"partition":"global"`, `"partition":"0198f2aa-0000-7000-8000-000000000010"`, 1),
@@ -617,14 +436,11 @@ func TestANewAuthorityPlaneIsNeverFollowed(t *testing.T) {
 func TestAResourceOfAnotherPartitionGetsNoToken(t *testing.T) {
 	ca := newTestCA(t)
 	authority := newTestAuthority(t, ca)
-	credentials, err := CredentialsFromSecretKeyFile(keyFile(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	certFile, keyFile := ca.credentialFiles(t, t.TempDir(), newECKey(t), testOrders, time.Now().Add(time.Hour))
 	endpoint, check := testHTTPPlane(t, ca, false, "")
 	client, err := NewClient(endpoint, WithCAFile(ca.file),
 		WithResource("permguard://acme.com/0198f2aa-0000-7000-8000-000000000010/eu-west-1/data-plane/billing-dp-01"),
-		WithCredentials(credentials), WithPlatformEndpoint(authority.server.URL))
+		WithCredential(fromFiles(t, certFile, keyFile)), WithPlatformEndpoint(authority.server.URL))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -635,7 +451,7 @@ func TestAResourceOfAnotherPartitionGetsNoToken(t *testing.T) {
 	}
 }
 
-// A listener with mutual TLS answers the discovery document to a client with an attestation: the
+// A listener with mutual TLS answers the discovery document to a client with a certificate: the
 // connection shows it, and the call carries no token.
 func TestTheDiscoveryDocumentOfAMutualTLSListener(t *testing.T) {
 	ca := newTestCA(t)
@@ -643,12 +459,9 @@ func TestTheDiscoveryDocumentOfAMutualTLSListener(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			authority := newTestAuthority(t, ca)
 			endpoint, _ := plane(t, ca, true)
-			certFile, keyFile := ca.attestation(t, t.TempDir(), newECKey(t), testOrders, time.Now().Add(time.Hour))
-			credentials, err := CredentialsFromFiles(certFile, keyFile)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := clientOf(t, ca, authority, endpoint, credentials).GetConfiguration(context.Background()); err != nil {
+			certFile, keyFile := ca.credentialFiles(t, t.TempDir(), newECKey(t), testOrders, time.Now().Add(time.Hour))
+			credential := fromFiles(t, certFile, keyFile)
+			if _, err := clientOf(t, ca, authority, endpoint, credential).GetConfiguration(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if authority.issued.Load() != 0 {
@@ -659,28 +472,25 @@ func TestTheDiscoveryDocumentOfAMutualTLSListener(t *testing.T) {
 }
 
 // A certificate halfway through its replacement, its new certificate written before its new key:
-// the attestation held serves while it is valid, and the new one is taken once both are there.
+// the certificate held serves while it is valid, and the new one is taken once both are there.
 func TestACertificateHalfwayThroughItsReplacementKeepsTheOneHeld(t *testing.T) {
 	ca := newTestCA(t)
 	directory := t.TempDir()
-	certFile, keyFile := ca.attestation(t, directory, newECKey(t), testOrders, time.Now().Add(time.Hour))
-	credentials, err := CredentialsFromFiles(certFile, keyFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	held, _ := credentials.attestation.current()
+	certFile, keyFile := ca.credentialFiles(t, directory, newECKey(t), testOrders, time.Now().Add(time.Hour))
+	credential := fromFiles(t, certFile, keyFile)
+	held, _ := credential.Certificate(context.Background())
 	other := t.TempDir()
-	newCert, newKey := ca.attestation(t, other, newECKey(t), testOrders, time.Now().Add(time.Hour))
+	newCert, newKey := ca.credentialFiles(t, other, newECKey(t), testOrders, time.Now().Add(time.Hour))
 	written, _ := os.ReadFile(newCert)
 	writeFile(t, certFile, written, 0o644)
 	time.Sleep(rereadEvery + 100*time.Millisecond)
-	if current, err := credentials.attestation.current(); err != nil || current != held {
+	if current, err := credential.Certificate(context.Background()); err != nil || current != held {
 		t.Fatalf("halfway: %v", err)
 	}
 	written, _ = os.ReadFile(newKey)
 	writeFile(t, keyFile, written, 0o600)
 	time.Sleep(rereadEvery + 100*time.Millisecond)
-	if current, err := credentials.attestation.current(); err != nil || current == held {
+	if current, err := credential.Certificate(context.Background()); err != nil || sameCertificate(current, held) {
 		t.Fatalf("replaced: %v", err)
 	}
 }
