@@ -238,10 +238,21 @@ type testAuthority struct {
 	refusing atomic.Int32
 	issued   atomic.Int32
 	nonces   atomic.Int32
-	mu       sync.Mutex
-	asks     []testAsk
+	// requests counts every request it received, documents the Platform Plane's documents served.
+	requests  atomic.Int32
+	documents atomic.Int32
+	mu        sync.Mutex
+	asks      []testAsk
+	// names, when set, is the Authority Plane its document names in place of its own, an
+	// identifier, its org and partition, and its address.
+	names *testNamed
 	// spent are the JWTs presented: a JWT is spent at `/token`, and one presented again refused.
 	spent map[string]bool
+}
+
+// testNamed is an Authority Plane a Platform Plane's document names.
+type testNamed struct {
+	identifier, org, partition, url string
 }
 
 // testAsk is what one request to the token endpoint carried.
@@ -286,6 +297,13 @@ func (a *testAuthority) document() []byte {
 	}
 	// The digest is a Host's to check, never a client's: any serves (D-G6-5).
 	body["digest"] = "sha256:" + strings.Repeat("0", 64)
+	a.mu.Lock()
+	names := a.names
+	a.mu.Unlock()
+	if names != nil {
+		body["org"], body["partition"] = names.org, names.partition
+		body["authority"] = map[string]any{"identifier": names.identifier, "url": names.url, "issuer": "https://issuer.acme.com"}
+	}
 	encoded, _ := json.Marshal(body)
 	return encoded
 }
@@ -296,8 +314,10 @@ func (a *testAuthority) serve(response http.ResponseWriter, request *http.Reques
 		response.WriteHeader(status)
 		_, _ = fmt.Fprintf(response, `{"error":%q,"error_description":"refused by the test"}`, code)
 	}
+	a.requests.Add(1)
 	switch request.URL.Path {
 	case platformPath:
+		a.documents.Add(1)
 		_, _ = response.Write(a.document())
 		return
 	case tokenPath:
