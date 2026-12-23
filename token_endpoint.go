@@ -100,12 +100,6 @@ func (e *TokenEndpoint) exchange(ctx context.Context, form url.Values, shown *Ce
 	if err != nil {
 		return Token{}, err
 	}
-	// A token is asked only toward a data plane of the partition the Platform Plane serves.
-	if named, err := ParseIdentifier(e.resource); err != nil || named.Org() != authority.identifier.Org() ||
-		named.Partition() != authority.identifier.Partition() {
-		return Token{}, usage(fmt.Sprintf("the resource %s is not of the partition of the Platform Plane at %s, %s/%s",
-			e.resource, e.platform.endpoint, authority.identifier.Org(), authority.identifier.Partition()))
-	}
 	endpoint, err := url.Parse(authority.url)
 	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" {
 		return Token{}, usage(fmt.Sprintf("the Authority Plane's address `%s` is no https address", authority.url))

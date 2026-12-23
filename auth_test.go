@@ -408,63 +408,61 @@ func TestArch004AProofIsRFC9449sForEveryKindOfKey(t *testing.T) {
 	}
 }
 
-// Platform Plane: the document a Platform Plane serves reads, its digest the RFC 8785 one; a
-// document with another digest, or a Plane of another kind or partition, is no document. The
-// infrastructure's sources, required by the contract and of no use to a client, are read past, as
-// a member the contract does not name is (D-G6.s-7).
-func TestThePlatformPlanesDocumentIsCheckedWhole(t *testing.T) {
+// D-G6-5 (SDKs, Platform Plane, Version): a client checks of the document what the specification
+// asks a client, the same in every SDK: its version, 1, and the Authority Plane's `url`, an https
+// address, and `issuer`. Every other member is a Host's, or unknown, and is read past: the Platform
+// Plane's identifier, the org and partition, the Authority Plane's identifier, the Audit and
+// Inventory Planes and their history, the infrastructure's sources and the digest.
+func TestThePlatformPlanesDocumentIsCheckedAsTheSpecificationAsksAClient(t *testing.T) {
 	served, err := os.ReadFile(filepath.Join("testdata", "platform", "document.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	platform, authority, why := decodePlatform(served)
-	if why != "" || platform.Kind() != KindPlatformPlane ||
-		authority.identifier.String() != "permguard://localhost/global/local/authority-plane" ||
-		authority.issuer == "" || !strings.HasPrefix(authority.url, "https://") {
-		t.Fatalf("the served document: %s", why)
-	}
-	if !strings.Contains(string(served), `"infrastructure":{"sources":[{"kind":"x509","name":"local"}]}`) {
-		t.Fatal("the served document carries the infrastructure's sources")
-	}
-	digested := func(document string) []byte {
-		digest, err := platformDigest([]byte(document))
-		if err != nil {
-			t.Fatal(err)
-		}
-		at := strings.Index(document, `"digest":"`) + len(`"digest":"`)
-		return []byte(document[:at] + digest + document[at+strings.Index(document[at:], `"`):])
+	authority, why := decodePlatform(served)
+	if why != "" || authority.issuer == "" || !strings.HasPrefix(authority.url, "https://") {
+		t.Fatalf("the document a Platform Plane serves: %s", why)
 	}
 	for name, read := range map[string]string{
-		"a member it does not know": strings.Replace(string(served), `"version":1`, `"later":{"sources":[]},"version":1`, 1),
-		"no infrastructure":         strings.Replace(string(served), `"infrastructure":{"sources":[{"kind":"x509","name":"local"}]},`, ``, 1),
-		"sources of a later kind":   strings.Replace(string(served), `"kind":"x509"`, `"kind":"later"`, 1),
+		"the members a client checks only": `{"version":1,"authority":{"url":"https://ap.acme.com:8443","issuer":"https://ap.acme.com:8443"}}`,
+		"a member it does not know":        strings.Replace(string(served), `"version":1`, `"later":{"sources":[]},"version":1`, 1),
+		"another digest":                   strings.Replace(string(served), `"digest":"sha256:8`, `"digest":"sha256:9`, 1),
+		"another platform kind":            strings.Replace(string(served), `local/platform-plane"`, `local/audit-plane"`, 1),
+		"another partition":                strings.Replace(string(served), `"partition":"global"`, `"partition":"0198f2aa-0000-7000-8000-000000000010"`, 1),
+		"an authority of another kind":     strings.Replace(string(served), `local/authority-plane"`, `local/audit-plane"`, 1),
+		"no infrastructure":                strings.Replace(string(served), `"infrastructure":{"sources":[{"kind":"x509","name":"local"}]},`, ``, 1),
+		"an audit plane in the clear":      `{"version":1,"authority":{"url":"https://ap","issuer":"i"},"audit":{"identifier":7,"url":"http://audit","history":"none"}}`,
 	} {
 		if read == string(served) {
 			t.Fatalf("%s: the document was not changed", name)
 		}
-		if _, authority, why := decodePlatform(digested(read)); why != "" || authority.issuer == "" {
+		if authority, why := decodePlatform([]byte(read)); why != "" || authority.issuer == "" {
 			t.Errorf("%s: the document is refused: %s", name, why)
 		}
 	}
-	for name, tampered := range map[string]string{
-		"digest":    strings.Replace(string(served), `"digest":"sha256:8`, `"digest":"sha256:9`, 1),
-		"kind":      strings.Replace(string(served), `local/authority-plane"`, `local/audit-plane"`, 1),
-		"partition": strings.Replace(string(served), `"partition":"global"`, `"partition":"0198f2aa-0000-7000-8000-000000000010"`, 1),
-		"https":     strings.Replace(string(served), `"url":"https://localhost:28923"`, `"url":"http://localhost:28923"`, 1),
-		"version":   strings.Replace(string(served), `"version":1`, `"version":2`, 1),
+	for name, refused := range map[string]string{
+		"no version":     `{"authority":{"url":"https://ap","issuer":"i"}}`,
+		"version 2":      strings.Replace(string(served), `"version":1`, `"version":2`, 1),
+		"no authority":   `{"version":1}`,
+		"an http url":    strings.Replace(string(served), `"url":"https://localhost:28923"`, `"url":"http://localhost:28923"`, 1),
+		"no url":         `{"version":1,"authority":{"issuer":"i"}}`,
+		"a url no host":  `{"version":1,"authority":{"url":"https://","issuer":"i"}}`,
+		"no issuer":      `{"version":1,"authority":{"url":"https://ap"}}`,
+		"an empty one":   `{"version":1,"authority":{"url":"https://ap","issuer":""}}`,
+		"two documents":  `{"version":1,"authority":{"url":"https://ap","issuer":"i"}}{}`,
+		"not a document": `[]`,
 	} {
-		if tampered == string(served) {
+		if refused == string(served) {
 			t.Fatalf("%s: the document was not changed", name)
 		}
-		if _, _, why := decodePlatform([]byte(tampered)); why == "" {
-			t.Errorf("%s: a tampered document reads", name)
+		if _, why := decodePlatform([]byte(refused)); why == "" {
+			t.Errorf("%s: the document reads", name)
 		}
 	}
 }
 
-// Platform Plane, Refresh: a new address of the same Authority Plane applies at once; a document
-// naming another Authority Plane is another installation, never followed.
-func TestANewAuthorityPlaneIsNeverFollowed(t *testing.T) {
+// SDKs: the Authority Plane's address and issuer are read again every `platform.refresh` and a
+// document read applies at once, whatever Authority Plane it names.
+func TestANewAuthorityPlaneIsFollowed(t *testing.T) {
 	ca := newTestCA(t)
 	authority := newTestAuthority(t, ca)
 	source, err := newPlatformSource(authority.server.URL, tlsBase{config: &tls.Config{RootCAs: ca.pool}})
@@ -472,41 +470,16 @@ func TestANewAuthorityPlaneIsNeverFollowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	held, err := source.authority(context.Background())
-	if err != nil || held.url != authority.server.URL {
+	if err != nil || held.url != authority.server.URL || held.issuer != "https://issuer.acme.com" {
 		t.Fatalf("the Authority Plane: %+v %v", held, err)
 	}
-	other := *source.held
-	other.identifier, _ = ParseIdentifier("permguard://acme.com/global/us-east-1/authority-plane")
-	source.held, source.readAt = &other, time.Time{}
-	if held, err := source.authority(context.Background()); err != nil || held.identifier.String() != other.identifier.String() {
-		t.Fatalf("another Authority Plane was followed: %+v %v", held, err)
+	source.held, source.readAt = &authorityPlane{url: "https://old.acme.com", issuer: "https://old"}, time.Time{}
+	if held, err := source.authority(context.Background()); err != nil || held.url != authority.server.URL ||
+		held.issuer != "https://issuer.acme.com" {
+		t.Fatalf("a new address and issuer were not followed: %+v %v", held, err)
 	}
-	moved := *source.held
-	moved.identifier, _ = ParseIdentifier("permguard://acme.com/global/eu-west-1/authority-plane")
-	moved.url = "https://old.acme.com"
-	source.held, source.readAt = &moved, time.Time{}
 	if held, err := source.authority(context.Background()); err != nil || held.url != authority.server.URL {
-		t.Fatalf("a new address was not followed: %+v %v", held, err)
-	}
-}
-
-// SDKs (`resource`): a token is asked only toward a data plane of the partition the Platform Plane
-// serves; another org's or partition's is refused before anything reaches the Authority Plane.
-func TestAResourceOfAnotherPartitionGetsNoToken(t *testing.T) {
-	ca := newTestCA(t)
-	authority := newTestAuthority(t, ca)
-	certFile, keyFile := ca.credentialFiles(t, t.TempDir(), newECKey(t), testOrders, time.Now().Add(time.Hour))
-	endpoint, check := testHTTPPlane(t, ca, false, "")
-	client, err := NewClient(endpoint, WithCAFile(ca.file),
-		WithResource("permguard://acme.com/0198f2aa-0000-7000-8000-000000000010/eu-west-1/data-plane/billing-dp-01"),
-		WithCredential(fromFiles(t, certFile, keyFile)), WithPlatformEndpoint(authority.server.URL))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-	if _, err := client.Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"}); refusalCode(err) != CodeUsage ||
-		authority.issued.Load() != 0 || len(check.calls()) != 0 {
-		t.Fatalf("a resource of another partition: %v", err)
+		t.Fatalf("the document held while fresh: %+v %v", held, err)
 	}
 }
 

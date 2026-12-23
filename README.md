@@ -230,7 +230,7 @@ A certificate, its key and its chain are read when the credential is made, so a 
 While what is read holds no certificate and its key, as halfway through a replacement, the certificate held serves until it expires.
 
 A credential that exchanges at the token endpoint, a certificate, an SVID or a JWT, also needs `PERMGUARD_PLATFORM_ENDPOINT`, or `WithPlatformEndpoint`: the client reads there the address and the issuer of its Authority Plane, when it first needs a token and again every five minutes.
-A document that names another Authority Plane is another installation, and is never followed.
+Of the Platform Plane's document the SDK checks what the specification asks a client, the same in every Permguard SDK: its `version`, 1, and the Authority Plane's `url`, an `https://` address, and `issuer`; it ignores every other member, and the address and issuer read apply at once.
 A token given exchanges nothing, so it needs no Platform Plane.
 
 The token takes the profile of the listener the client reached, which its TLS handshake tells:

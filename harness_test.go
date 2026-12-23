@@ -284,13 +284,9 @@ func (a *testAuthority) document() []byte {
 			"peer":       "https://inventory.acme.internal:5445", "url": "https://inventory.acme.com:10443", "history": []any{},
 		},
 	}
+	// The digest is a Host's to check, never a client's: any serves (D-G6-5).
+	body["digest"] = "sha256:" + strings.Repeat("0", 64)
 	encoded, _ := json.Marshal(body)
-	digest, err := platformDigest(encoded)
-	if err != nil {
-		a.t.Fatal(err)
-	}
-	body["digest"] = digest
-	encoded, _ = json.Marshal(body)
 	return encoded
 }
 
