@@ -96,17 +96,27 @@ func newConstrainedTestCA(t *testing.T, constrain func(*x509.Certificate)) *test
 // issue signs a certificate for `public`, naming `uri` when given, `localhost` and 127.0.0.1.
 func (ca *testCA) issue(t *testing.T, public crypto.PublicKey, uri string, notAfter time.Time) []byte {
 	t.Helper()
+	var uris []string
+	if uri != "" {
+		uris = []string{uri}
+	}
+	return ca.issueNamed(t, public, uris, []string{"localhost"}, notAfter)
+}
+
+// issueNamed signs a certificate for `public` naming `uris` and `dns` as its SANs, and 127.0.0.1.
+func (ca *testCA) issueNamed(t *testing.T, public crypto.PublicKey, uris, dns []string, notAfter time.Time) []byte {
+	t.Helper()
 	serial, _ := rand.Int(rand.Reader, big.NewInt(1<<62))
 	template := &x509.Certificate{
 		SerialNumber: serial, Subject: pkix.Name{CommonName: "workload"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: notAfter,
 		KeyUsage:    x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
-		DNSNames:    []string{"localhost"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+		DNSNames:    dns, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
 	}
-	if uri != "" {
+	for _, uri := range uris {
 		parsed, _ := url.Parse(uri)
-		template.URIs = []*url.URL{parsed}
+		template.URIs = append(template.URIs, parsed)
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, ca.certificate, public, ca.key)
 	if err != nil {
@@ -126,7 +136,12 @@ func (ca *testCA) server(t *testing.T, uri string) tls.Certificate {
 // credentialFiles writes a certificate of `uri` with a key of `signer` to files, the key's mode 0600.
 func (ca *testCA) credentialFiles(t *testing.T, directory string, signer crypto.Signer, uri string, notAfter time.Time) (string, string) {
 	t.Helper()
-	der := ca.issue(t, signer.Public(), uri, notAfter)
+	return ca.credentialFilesOf(t, directory, signer, ca.issue(t, signer.Public(), uri, notAfter))
+}
+
+// credentialFilesOf writes the certificate `der` with a key of `signer` to files, the key's mode 0600.
+func (ca *testCA) credentialFilesOf(t *testing.T, directory string, signer crypto.Signer, der []byte) (string, string) {
+	t.Helper()
 	pkcs8, err := x509.MarshalPKCS8PrivateKey(signer)
 	if err != nil {
 		t.Fatal(err)
@@ -388,11 +403,24 @@ func (a *testAuthority) serve(response http.ResponseWriter, request *http.Reques
 		}
 		if _, err := certificates[0].Verify(x509.VerifyOptions{
 			Roots: a.ca.pool, Intermediates: intermediates, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-		}); err != nil || certificates[0].URIs[0].String() != request.PostForm.Get("client_id") {
+		}); err != nil {
 			refuse(http.StatusUnauthorized, "invalid_client")
 			return
 		}
-		subject = request.PostForm.Get("client_id")
+		// A `client_id`, when sent, is one the certificate names; without one, the lab's source
+		// maps the PKI's own names to `orders`.
+		subject = testOrders
+		if request.PostForm.Has("client_id") {
+			subject = request.PostForm.Get("client_id")
+			named := false
+			for _, uri := range certificates[0].URIs {
+				named = named || uri.String() == subject
+			}
+			if !named {
+				refuse(http.StatusUnauthorized, "invalid_client")
+				return
+			}
+		}
 		if len(confirmation) == 0 {
 			sum := sha256.Sum256(certificates[0].Raw)
 			confirmation["x5t#S256"] = b64(sum[:])

@@ -15,18 +15,22 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 )
 
 // fileMaxBytes bounds every credential file read.
 const fileMaxBytes = 1 << 20
 
-// Certificate is a client certificate with its key and chain, as a connection shows it: its one
-// URI SAN is the identifier its Identity Source maps, and its key is the one DPoP proofs are
-// signed with. Its String never shows the key.
+// Certificate is a client certificate with its key and chain, as a connection shows it: its key
+// is the one DPoP proofs are signed with. Its `client_id` at the token endpoint is the Permguard ID
+// its one `permguard://` URI SAN names, or an X.509-SVID's SPIFFE ID; a certificate an external PKI
+// names by its own names, a URI or a DNS name its Identity Source's rules map, names none and is
+// sent without one (`req1-iam-community.md` An external PKI, 5. Exchange it for a token, step 4).
+// Its String never shows the key.
 type Certificate struct {
-	// identifier is the one URI SAN of the certificate: the `client_id` at the token endpoint.
-	identifier  string
+	// clientID is the `client_id` at the token endpoint, empty when the certificate names none.
+	clientID    string
 	certificate tls.Certificate
 	// x5t is the SHA-256 of the certificate in DER: what `cnf.x5t#S256` names.
 	x5t string
@@ -38,8 +42,8 @@ type Certificate struct {
 	digest [sha256.Size]byte
 }
 
-// NewCertificate reads a certificate, the intermediates after it, and its private key, as PEM: the
-// certificate names exactly one URI SAN, and the key is the certificate's.
+// NewCertificate reads a certificate, the intermediates after it, and its private key, as PEM:
+// refused when the certificate names two Permguard IDs as URI SANs, or the key is not its own.
 func NewCertificate(chainPEM, keyPEM []byte) (*Certificate, error) {
 	certificate, err := readCertificate(chainPEM, keyPEM)
 	if err != nil {
@@ -48,8 +52,10 @@ func NewCertificate(chainPEM, keyPEM []byte) (*Certificate, error) {
 	return certificate, nil
 }
 
-// Identifier is the certificate's one URI SAN.
-func (c *Certificate) Identifier() string { return c.identifier }
+// ClientID is the `client_id` at the token endpoint: the Permguard ID the certificate's one
+// `permguard://` URI SAN names, or an X.509-SVID's SPIFFE ID; empty for a certificate an external
+// PKI names by its own names, which its Identity Source's rules map.
+func (c *Certificate) ClientID() string { return c.clientID }
 
 // X5t is the base64url SHA-256 of the certificate in DER: the `cnf.x5t#S256` of a token bound to it.
 func (c *Certificate) X5t() string { return c.x5t }
@@ -57,8 +63,13 @@ func (c *Certificate) X5t() string { return c.x5t }
 // NotAfter is when the certificate stops being valid.
 func (c *Certificate) NotAfter() time.Time { return c.notAfter }
 
-// String names the certificate, never its key.
-func (c *Certificate) String() string { return "the certificate of " + c.identifier }
+// String names the certificate by its `client_id`, else by its thumbprint, never its key.
+func (c *Certificate) String() string {
+	if c.clientID == "" {
+		return "the certificate x5t#S256 " + c.x5t
+	}
+	return "the certificate of " + c.clientID
+}
 
 // GoString names the certificate, never its key, as String does.
 func (c *Certificate) GoString() string { return c.String() }
@@ -72,7 +83,7 @@ func sameCertificate(left, right *Certificate) bool {
 	return left.digest == right.digest
 }
 
-// readCertificate reads a certificate chain and its key, as PEM: the certificate's one URI SAN,
+// readCertificate reads a certificate chain and its key, as PEM: the certificate's `client_id`,
 // its end of validity, its thumbprint, and the key, refused unless it is the certificate's.
 func readCertificate(chainPEM, keyPEM []byte) (*Certificate, error) {
 	var chain [][]byte
@@ -93,9 +104,13 @@ func readCertificate(chainPEM, keyPEM []byte) (*Certificate, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the certificate does not read: %w", err)
 	}
-	if len(leaf.URIs) != 1 {
-		return nil, fmt.Errorf("the certificate holds %d URI SANs: a credential's certificate holds "+
-			"exactly one, the identifier its Identity Source maps", len(leaf.URIs))
+	uris := make([]string, 0, len(leaf.URIs))
+	for _, uri := range leaf.URIs {
+		uris = append(uris, uri.String())
+	}
+	clientID, err := clientIDOf(uris)
+	if err != nil {
+		return nil, err
 	}
 	signer, err := readPrivateKey(keyPEM)
 	if err != nil {
@@ -110,13 +125,35 @@ func readCertificate(chainPEM, keyPEM []byte) (*Certificate, error) {
 	}
 	sum := sha256.Sum256(chain[0])
 	return &Certificate{
-		identifier:  leaf.URIs[0].String(),
+		clientID:    clientID,
 		certificate: tls.Certificate{Certificate: chain, PrivateKey: signer, Leaf: leaf},
 		x5t:         base64.RawURLEncoding.EncodeToString(sum[:]),
 		proof:       proof,
 		notAfter:    leaf.NotAfter,
 		digest:      sha256.Sum256(append(append([]byte{}, chainPEM...), keyPEM...)),
 	}, nil
+}
+
+// clientIDOf is the `client_id` a certificate whose URI SANs are `uris` is asked a token with: its
+// one `permguard://` URI SAN, the Permguard ID it names; an X.509-SVID's SPIFFE ID, its one URI SAN;
+// none for a certificate an external PKI names by its own names, a URI or a DNS name the rules of
+// its Identity Source map. Two Permguard IDs are refused: a credential proves one.
+func clientIDOf(uris []string) (string, error) {
+	var named []string
+	for _, uri := range uris {
+		if strings.HasPrefix(uri, identifierScheme) {
+			named = append(named, uri)
+		}
+	}
+	switch {
+	case len(named) == 1:
+		return named[0], nil
+	case len(named) > 1:
+		return "", fmt.Errorf("the certificate names %d Permguard IDs as URI SANs: a credential proves one", len(named))
+	case len(uris) == 1 && strings.HasPrefix(uris[0], "spiffe://"):
+		return uris[0], nil
+	}
+	return "", nil
 }
 
 // readPrivateKey reads a PEM private key: PKCS#8, an EC key (SEC 1) or an RSA key (PKCS#1).

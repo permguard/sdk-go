@@ -18,10 +18,10 @@ import (
 // a credential exchanges what proves it for a token toward the one data plane the caller names
 // (`req1-iam-community.md` Exchange a credential for a token, Present the JWT at `/token`).
 //
-// | Exchange            | Client authentication                                    | On the connection | Token                                     |
-// | ------------------- | -------------------------------------------------------- | ----------------- | ----------------------------------------- |
-// | ExchangeCertificate | `tls_client_auth` (RFC 8705), `client_id` its URI SAN    | The certificate   | `cnf.x5t#S256`, or `cnf.jkt` with a proof |
-// | ExchangeAssertion   | `private_key_jwt` (RFC 7523), the JWT `client_assertion` | No certificate    | `cnf.jkt`, always with a proof            |
+// | Exchange            | Client authentication                                       | On the connection | Token                                     |
+// | ------------------- | ----------------------------------------------------------- | ----------------- | ----------------------------------------- |
+// | ExchangeCertificate | `tls_client_auth` (RFC 8705), `client_id` when it names one | The certificate   | `cnf.x5t#S256`, or `cnf.jkt` with a proof |
+// | ExchangeAssertion   | `private_key_jwt` (RFC 7523), the JWT `client_assertion`    | No certificate    | `cnf.jkt`, always with a proof            |
 //
 // Every answer is checked to be what was asked: an access token of the type asked, bound as asked,
 // toward the resource asked, from the issuer the Platform Plane publishes. Nothing here sends or
@@ -54,13 +54,17 @@ type TokenEndpoint struct {
 }
 
 // ExchangeCertificate exchanges the certificate shown for a token: `tls_client_auth` over a
-// connection showing it, its URI SAN the `client_id`; bound to the certificate, or, toward a
-// listener without mutual TLS, to the proof key with a DPoP proof.
+// connection showing it, its Permguard ID or SPIFFE ID the `client_id` when it names one, none when
+// its Identity Source's rules map it; bound to the certificate, or, toward a listener without
+// mutual TLS, to the proof key with a DPoP proof.
 func (e *TokenEndpoint) ExchangeCertificate(ctx context.Context) (Token, error) {
 	if e == nil || e.certificate == nil {
 		return Token{}, usage("no certificate is shown: nothing to exchange at the token endpoint")
 	}
-	form := url.Values{"client_id": {e.certificate.identifier}}
+	form := url.Values{}
+	if e.certificate.clientID != "" {
+		form.Set("client_id", e.certificate.clientID)
+	}
 	return e.exchange(ctx, form, e.certificate)
 }
 

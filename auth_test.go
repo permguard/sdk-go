@@ -360,8 +360,8 @@ func TestACAFileThatConstrainsURINamesIsRefused(t *testing.T) {
 	}
 }
 
-// The key is the identity: a credential's key is its certificate's, and its certificate names
-// exactly one URI, the identifier its Identity Source maps.
+// The key is the identity: a credential's key is its certificate's; a certificate without a URI SAN,
+// as an external PKI names one by a DNS name, is read, its Identity Source's rules naming it.
 func TestACertificateIsOneIdentifierAndTheKeyOfItsCertificate(t *testing.T) {
 	ca := newTestCA(t)
 	directory := t.TempDir()
@@ -371,8 +371,10 @@ func TestACertificateIsOneIdentifierAndTheKeyOfItsCertificate(t *testing.T) {
 		t.Fatalf("another key: %v", err)
 	}
 	certFile, keyFile_ := ca.credentialFiles(t, directory, newECKey(t), "", time.Now().Add(time.Hour))
-	if _, err := CredentialFromFiles(certFile, keyFile_, ""); refusalCode(err) != CodeUsage || !strings.Contains(err.Error(), "URI SAN") {
+	if credential, err := CredentialFromFiles(certFile, keyFile_, ""); err != nil {
 		t.Fatalf("no URI SAN: %v", err)
+	} else if certificate, err := credential.Certificate(context.Background()); err != nil || certificate.ClientID() != "" {
+		t.Fatalf("no URI SAN names no client_id: %v", err)
 	}
 	if _, err := CredentialFromFiles("", keyFile_, ""); refusalCode(err) != CodeUsage {
 		t.Fatalf("no certificate: %v", err)

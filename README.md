@@ -244,7 +244,10 @@ The token takes the profile of the listener the client reached, which its TLS ha
 | Token given, `jkt`  | sent with proofs of its key                                         | refused, `tls_client_certificate_required`                        |
 | Token given, `x5t`  | refused, `usage`: it is sent beside its certificate only            | sent beside its certificate                                       |
 
-A certificate or an SVID is exchanged with `tls_client_auth` (RFC 8705), its one URI SAN the `client_id`; a JWT as an RFC 7523 client assertion, `private_key_jwt`, on a connection that shows no certificate, always with a DPoP proof.
+A certificate or an SVID is exchanged with `tls_client_auth` (RFC 8705); a JWT as an RFC 7523 client assertion, `private_key_jwt`, on a connection that shows no certificate, always with a DPoP proof.
+A certificate's `client_id` is the Permguard ID its one `permguard://` URI SAN names, and an SVID's its SPIFFE ID.
+A certificate an external PKI names by its own names alone, DNS names or a URI of its own, carries no Permguard ID: it is sent without a `client_id`, and its Identity Source's mapping rules name it at the Authority Plane.
+A certificate naming two Permguard IDs is refused when the credential is made: a credential proves one.
 A DPoP proof carries the nonce its connection's replica gave: refused `use_dpop_nonce`, the call is signed again with the new nonce and sent once more on the same connection, and a second refusal is the answer.
 Its proofs follow Permguard's DPoP vectors, in [testdata/contracts](testdata/contracts): an EC P-256 or P-384 key signs `ES256` or `ES384`, an Ed25519 key `EdDSA`, an RSA key `PS256`.
 A token the Authority Plane gives is held only when it is the one asked: its type, its confirmation, its audience, the resource, and its issuer, the one the Platform Plane publishes; anything else is refused `unauthenticated` and never sent.

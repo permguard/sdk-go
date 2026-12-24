@@ -157,8 +157,8 @@ func (a *credentialAuthorizer) token(ctx context.Context, request TokenRequest, 
 	var token Token
 	var err error
 	if shown != nil && !time.Now().Before(shown.notAfter) {
-		err = usage(fmt.Sprintf("the certificate of %s expired at %s: no new token is asked with it; renew the certificate",
-			shown.identifier, shown.notAfter.UTC().Format(time.RFC3339)))
+		err = usage(fmt.Sprintf("%s expired at %s: no new token is asked with it; renew the certificate",
+			shown, shown.notAfter.UTC().Format(time.RFC3339)))
 	} else {
 		request.Endpoint = &TokenEndpoint{
 			platform: a.platform, tls: a.tls, resource: request.Resource, binding: request.Binding,

@@ -89,7 +89,7 @@ func TestAnSVIDOfTheWorkloadAPIIsTheClientsCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	certificate, err := credential.Certificate(context.Background())
-	if err != nil || certificate.Identifier() != checkout {
+	if err != nil || certificate.ClientID() != checkout {
 		t.Fatalf("the SVID: %v", err)
 	}
 	key, err := credential.ProofKey(context.Background())
@@ -118,13 +118,13 @@ func TestAnSVIDOfTheWorkloadAPIIsTheClientsCredential(t *testing.T) {
 	}
 	if credential, err := CredentialFromSPIFFE("", ""); err != nil {
 		t.Fatalf("the socket of SPIFFE_ENDPOINT_SOCKET: %v", err)
-	} else if certificate, err := credential.Certificate(context.Background()); err != nil || certificate.Identifier() != checkout {
+	} else if certificate, err := credential.Certificate(context.Background()); err != nil || certificate.ClientID() != checkout {
 		t.Fatalf("the SVID of SPIFFE_ENDPOINT_SOCKET: %v", err)
 	}
 	t.Setenv(EnvCredentialSPIFFESocket, one)
 	if credential, err := CredentialFromEnv(); err != nil {
 		t.Fatalf("PERMGUARD_CREDENTIAL_SPIFFE_SOCKET: %v", err)
-	} else if certificate, err := credential.Certificate(context.Background()); err != nil || certificate.Identifier() != checkout {
+	} else if certificate, err := credential.Certificate(context.Background()); err != nil || certificate.ClientID() != checkout {
 		t.Fatalf("the SVID of PERMGUARD_CREDENTIAL_SPIFFE_SOCKET: %v", err)
 	}
 	t.Setenv(EnvSPIFFEEndpointSocket, "")
@@ -138,7 +138,7 @@ func TestAnSVIDOfTheWorkloadAPIIsTheClientsCredential(t *testing.T) {
 		t.Fatalf("two SVIDs, none named: %v", err)
 	}
 	credential, _ = CredentialFromSPIFFE(two, other)
-	if certificate, err := credential.Certificate(context.Background()); err != nil || certificate.Identifier() != other {
+	if certificate, err := credential.Certificate(context.Background()); err != nil || certificate.ClientID() != other {
 		t.Fatalf("the SVID named: %v", err)
 	}
 	for _, socket := range []string{"/run/spire/agent.sock", "unix://relative/agent.sock", "tcp://spire.acme.com:8081", "http://127.0.0.1:8081"} {

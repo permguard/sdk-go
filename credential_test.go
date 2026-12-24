@@ -122,7 +122,7 @@ func TestTheCredentialOfTheEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a certificate: %v", err)
 	}
-	if certificate, err := credential.Certificate(context.Background()); err != nil || certificate.Identifier() != testOrders ||
+	if certificate, err := credential.Certificate(context.Background()); err != nil || certificate.ClientID() != testOrders ||
 		strings.Contains(fmt.Sprint(credential), "PRIVATE") {
 		t.Fatalf("the certificate of the environment: %v", err)
 	}
@@ -189,6 +189,48 @@ func TestACertificateIsShownWithItsChain(t *testing.T) {
 	}
 	if _, err := CredentialFromFiles(certFile, keyFile, filepath.Join(directory, "missing.pem")); refusalCode(err) != CodeUsage {
 		t.Fatalf("a chain file that is not there: %v", err)
+	}
+}
+
+// An external PKI, 5. Exchange it for a token (step 4): a certificate an external PKI names by its
+// own names, DNS names or a URI of its own, is read and asks its token with no `client_id`, its
+// source's rules naming it; one with its `permguard://` URI SAN among them sends that Permguard ID;
+// one naming two Permguard IDs is refused, from its files and given with a token alike.
+func TestACertificateSendsAClientIDOnlyWhenItNamesAPermguardID(t *testing.T) {
+	ca := newTestCA(t)
+	authority := newTestAuthority(t, ca)
+	endpoint, _ := testHTTPPlane(t, ca, true, "")
+	for name, names := range map[string]struct {
+		uris, dns []string
+		clientID  string
+	}{
+		"DNS names only":            {nil, []string{"orders.apps.acme.internal"}, ""},
+		"a URI of the PKI's own":    {[]string{"https://id.acme.internal/app/orders"}, nil, ""},
+		"a Permguard ID among them": {[]string{"https://id.acme.internal/app/orders", testOrders}, []string{"orders.acme.com"}, testOrders},
+		"a Permguard ID":            {[]string{testOrders}, nil, testOrders},
+	} {
+		key := newECKey(t)
+		certFile, keyFile := ca.credentialFilesOf(t, t.TempDir(), key, ca.issueNamed(t, key.Public(), names.uris, names.dns, time.Now().Add(time.Hour)))
+		credential := fromFiles(t, certFile, keyFile)
+		if certificate, err := credential.Certificate(context.Background()); err != nil || certificate.ClientID() != names.clientID {
+			t.Fatalf("%s: the certificate read: %v", name, err)
+		}
+		permitted(t, clientOf(t, ca, authority, endpoint, credential))
+		ask := authority.lastAsk()
+		if ask.form.Has("client_id") != (names.clientID != "") || ask.form.Get("client_id") != names.clientID || !ask.certificate {
+			t.Fatalf("%s: the token was asked as %+v", name, ask)
+		}
+	}
+	key := newECKey(t)
+	two := ca.issueNamed(t, key.Public(), []string{testOrders, "permguard://acme.com/global/eu-west-1/application/invoices"}, nil, time.Now().Add(time.Hour))
+	certFile, keyFile := ca.credentialFilesOf(t, t.TempDir(), key, two)
+	if _, err := CredentialFromFiles(certFile, keyFile, ""); refusalCode(err) != CodeUsage || !strings.Contains(err.Error(), "2 Permguard IDs") {
+		t.Fatalf("a certificate naming two Permguard IDs: %v", err)
+	}
+	chainPEM, _ := os.ReadFile(certFile)
+	keyPEM, _ := os.ReadFile(keyFile)
+	if _, err := NewCertificate(chainPEM, keyPEM); refusalCode(err) != CodeUsage || !strings.Contains(err.Error(), "2 Permguard IDs") {
+		t.Fatalf("a certificate naming two Permguard IDs, given with a token: %v", err)
 	}
 }
 
