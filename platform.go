@@ -43,7 +43,7 @@ const (
 // authorityPlane is the Authority Plane a document names: its identifier, of the document's org
 // and partition, where tokens are asked, and the `iss` its tokens carry.
 type authorityPlane struct {
-	identifier Identifier
+	identifier PermguardID
 	url        string
 	issuer     string
 }
@@ -195,7 +195,7 @@ func decodePlatform(payload []byte) (*authorityPlane, string) {
 	if document.Authority.Identifier != nil {
 		named = *document.Authority.Identifier
 	}
-	identifier, err := ParseIdentifier(named)
+	identifier, err := ParsePermguardID(named)
 	if err != nil || identifier.Kind() != KindAuthorityPlane || identifier.Name() != "" ||
 		identifier.Org() != *document.Org || identifier.Partition() != *document.Partition {
 		return nil, fmt.Sprintf("the Authority Plane's `identifier` `%s` is no `%s` of %s/%s", named,

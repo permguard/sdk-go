@@ -203,7 +203,7 @@ func TestIdentifierVectorsAreReadAsTheServerReadsThem(t *testing.T) {
 	readContract(t, "identifiers.json", &vectors)
 	accepted := []string{}
 	for _, vector := range vectors.Identifiers.Accepted {
-		identifier, err := ParseIdentifier(vector.Text)
+		identifier, err := ParsePermguardID(vector.Text)
 		if err != nil {
 			t.Errorf("%q: %v", vector.Text, err)
 			continue
@@ -229,7 +229,7 @@ func TestIdentifierVectorsAreReadAsTheServerReadsThem(t *testing.T) {
 		accepted = append(accepted, vector.Text)
 	}
 	for _, vector := range vectors.Identifiers.Refused {
-		_, err := ParseIdentifier(vector.Text)
+		_, err := ParsePermguardID(vector.Text)
 		refusedFor(t, vector, err, ExpectedIdentifier)
 	}
 	for _, vector := range vectors.SPIFFE.Refused {
@@ -237,7 +237,7 @@ func TestIdentifierVectorsAreReadAsTheServerReadsThem(t *testing.T) {
 		refusedFor(t, vector, err, ExpectedSPIFFEID)
 	}
 	for _, vector := range vectors.Prefixes.Accepted {
-		prefix, err := ParsePrefix(vector.Text)
+		prefix, err := ParsePermguardIDPrefix(vector.Text)
 		if err != nil {
 			t.Errorf("%q: %v", vector.Text, err)
 			continue
@@ -254,7 +254,7 @@ func TestIdentifierVectorsAreReadAsTheServerReadsThem(t *testing.T) {
 			t.Errorf("%q reads as %+v", vector.Text, prefix)
 		}
 		for _, text := range append(vector.Covers, vector.CoversNot...) {
-			identifier, err := ParseIdentifier(text)
+			identifier, err := ParsePermguardID(text)
 			if err != nil {
 				t.Fatalf("%q: %v", text, err)
 			}
@@ -266,7 +266,7 @@ func TestIdentifierVectorsAreReadAsTheServerReadsThem(t *testing.T) {
 		accepted = append(accepted, vector.Text)
 	}
 	for _, vector := range vectors.Prefixes.Refused {
-		_, err := ParsePrefix(vector.Text)
+		_, err := ParsePermguardIDPrefix(vector.Text)
 		refusedFor(t, vector, err, ExpectedPrefix)
 	}
 	for _, vector := range vectors.References.Accepted {
@@ -293,10 +293,10 @@ func TestIdentifierVectorsAreReadAsTheServerReadsThem(t *testing.T) {
 	// Each form is its own: a text accepted as one is accepted by its parser alone.
 	for _, text := range accepted {
 		read := 0
-		if _, err := ParseIdentifier(text); err == nil {
+		if _, err := ParsePermguardID(text); err == nil {
 			read++
 		}
-		if _, err := ParsePrefix(text); err == nil {
+		if _, err := ParsePermguardIDPrefix(text); err == nil {
 			read++
 		}
 		if _, err := ParseReference(text); err == nil {
@@ -309,7 +309,7 @@ func TestIdentifierVectorsAreReadAsTheServerReadsThem(t *testing.T) {
 }
 
 // constructed is what the constructor a construction vector names makes of its parts.
-func constructed(scope Scope, vector constructionVector) (Identifier, error) {
+func constructed(scope Scope, vector constructionVector) (PermguardID, error) {
 	tenant := TenantPlatform
 	if vector.Tenant != "" {
 		tenant = Tenant(vector.Tenant)
@@ -324,7 +324,7 @@ func constructed(scope Scope, vector constructionVector) (Identifier, error) {
 	case "pool_object":
 		return NewPoolObject(scope, tenant, Name(vector.Pool), ObjectKind(vector.ObjectKind), Name(vector.ID))
 	default:
-		return Identifier{}, fmt.Errorf("%s is no constructor", vector.Constructor)
+		return PermguardID{}, fmt.Errorf("%s is no constructor", vector.Constructor)
 	}
 }
 
@@ -343,7 +343,7 @@ func TestConstructorsMakeWhatTheParserReads(t *testing.T) {
 			t.Errorf("%+v makes %q (%v)", vector, made, err)
 			continue
 		}
-		if read, err := ParseIdentifier(vector.Text); err != nil || read != made {
+		if read, err := ParsePermguardID(vector.Text); err != nil || read != made {
 			t.Errorf("%q reads as %q (%v)", vector.Text, read, err)
 		}
 	}
@@ -359,7 +359,7 @@ func TestPrefixesAreBuiltFromTypedParts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	people, err := NewPrefixOfPoolObjects(scope, TenantPlatform, "default", ObjectKindIdentity)
+	people, err := NewPermguardIDPrefixForPoolObjects(scope, TenantPlatform, "default", ObjectKindIdentity)
 	if err != nil || people.String() != "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/" {
 		t.Fatalf("people: %q (%v)", people, err)
 	}
@@ -368,7 +368,7 @@ func TestPrefixesAreBuiltFromTypedParts(t *testing.T) {
 		t.Fatalf("mario: %q (%v)", mario, err)
 	}
 	var refused *ParseError
-	if _, err := NewPrefixOfInstances(scope, TenantPlatform, KindAuthorityPlane); !errors.As(err, &refused) ||
+	if _, err := NewPermguardIDPrefixForInstances(scope, TenantPlatform, KindAuthorityPlane); !errors.As(err, &refused) ||
 		refused.Reason != ReasonCoversNothing {
 		t.Fatalf("below a singleton: %v", err)
 	}
@@ -499,7 +499,7 @@ func TestSec048ProfileOtherThanNativeIsRefused(t *testing.T) {
 		_, err := ParseSelector(text)
 		refusedWith(t, text, err, CodeInvalidSelector)
 	}
-	identifier, err := ParseIdentifier(plane)
+	identifier, err := ParsePermguardID(plane)
 	if err != nil {
 		t.Fatal(err)
 	}

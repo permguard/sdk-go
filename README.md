@@ -319,14 +319,14 @@ Permguard names every Plane, Host, identity pool and pool object by a Permguard 
 The tenant is `platform` or an Account ID, 16 decimal digits; a name is a UUID v7 or a chosen name; every kind and object kind of the grammar is read, Enterprise's included, and Community serves the object kinds `identity`, `workload`, `application` and `identity-source`.
 The SDK reads and writes each in its one canonical form, as the server does, and refuses any other spelling, never normalising it.
 
-| Form       | Read with         | Written with                                                      | Example                                                                                                               |
-| ---------- | ----------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| Identifier | `ParseIdentifier` | `NewSingleton`, `NewInstance`, `NewIdentityPool`, `NewPoolObject` | `permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01`                                             |
-| SPIFFE ID  | `ParseSPIFFEID`   | `Identifier.SPIFFEID`                                             | `spiffe://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01`                                                |
-| Prefix     | `ParsePrefix`     | `NewPrefixOfTenant`, `NewPrefixOfInstances`, `NewPrefixOfPool`, … | `permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/`                                      |
-| Reference  | `ParseReference`  | `NewReference`                                                    | `permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/platform/profile/native/zones/invoices` |
-| Resource   | `ParseResource`   | `NewResource`                                                     | `plane/data/tenant/platform/profile/native/zone/<zone id>/ledger/<ledger id>`                                         |
-| Selector   | `ParseSelector`   | `NewSelector`                                                     | `plane/data/tenant/platform/profile/native/zone/<zone id>/*`                                                          |
+| Form         | Read with                | Written with                                                      | Example                                                                                                               |
+| ------------ | ------------------------ | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Permguard ID | `ParsePermguardID`       | `NewSingleton`, `NewInstance`, `NewIdentityPool`, `NewPoolObject` | `permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01`                                             |
+| SPIFFE ID    | `ParseSPIFFEID`          | `PermguardID.SPIFFEID`                                            | `spiffe://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01`                                                |
+| Prefix       | `ParsePermguardIDPrefix` | `NewPermguardIDPrefixForTenant`, `…ForInstances`, `…ForPool`, …   | `permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/`                                      |
+| Reference    | `ParseReference`         | `NewReference`                                                    | `permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/platform/profile/native/zones/invoices` |
+| Resource     | `ParseResource`          | `NewResource`                                                     | `plane/data/tenant/platform/profile/native/zone/<zone id>/ledger/<ledger id>`                                         |
+| Selector     | `ParseSelector`          | `NewSelector`                                                     | `plane/data/tenant/platform/profile/native/zone/<zone id>/*`                                                          |
 
 ```go
 scope, err := permguard.NewScope("acme.com", "global", "eu-west-1")
@@ -340,7 +340,7 @@ mario, err := permguard.NewPoolObject(scope, permguard.TenantPlatform, "default"
 A refused identifier, prefix, reference, name or SPIFFE ID is a `*permguard.ParseError` whose `Reason` is the token of Permguard's shared vectors, such as `no_tenant` for the form before Permguard IDs; `errors.As` finds the `*permguard.Refusal` it is, `invalid_argument` of class `validation`.
 The client never makes a name: the server that creates a resource does.
 A resource or a selector with another profile than `native`, with none where a zone follows, or with `profile/*` is refused, never read as native: `invalid_argument` for an identifier, a reference or a resource, `invalid_selector` for a selector.
-`Prefix.Covers` and `Selector.Covers` compare segment by segment, so `…/zone/app/*` never covers `…/zone/application2`.
+`PermguardIDPrefix.Covers` and `Selector.Covers` compare segment by segment, so `…/zone/app/*` never covers `…/zone/application2`.
 
 ## Compatibility
 

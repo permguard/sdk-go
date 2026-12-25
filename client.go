@@ -67,7 +67,7 @@ func NewClient(endpoint string, supplied ...Option) (*Client, error) {
 
 	base := tlsBase{config: options.tlsConfig}
 	if options.resource != "" {
-		resource, err := ParseIdentifier(options.resource)
+		resource, err := ParsePermguardID(options.resource)
 		if err != nil {
 			return nil, err
 		}

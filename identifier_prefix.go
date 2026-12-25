@@ -5,12 +5,12 @@ package permguard
 
 import "strings"
 
-// Prefix is whole segments ending with `/`, covering every Permguard ID strictly below them:
+// PermguardIDPrefix is whole segments ending with `/`, covering every Permguard ID strictly below them:
 // `…/platform/data-plane/` covers every Data Plane of `platform`, and never part of a name. A prefix
 // reaches at least the partition, its fourth segment, when present, is a tenant, its fifth a kind,
 // and it covers at least one identifier: one that could cover none, such as
 // `…/platform/platform-plane/`, is refused.
-type Prefix struct {
+type PermguardIDPrefix struct {
 	text      string
 	org       string
 	partition string
@@ -18,30 +18,30 @@ type Prefix struct {
 }
 
 // Org is the trust domain.
-func (p Prefix) Org() string { return p.org }
+func (p PermguardIDPrefix) Org() string { return p.org }
 
 // Partition is the partition the prefix reaches.
-func (p Prefix) Partition() string { return p.partition }
+func (p PermguardIDPrefix) Partition() string { return p.partition }
 
 // Segments are the prefix's segments after its partition.
-func (p Prefix) Segments() []string { return append([]string(nil), p.segments...) }
+func (p PermguardIDPrefix) Segments() []string { return append([]string(nil), p.segments...) }
 
 // Depth is how many segments it names after the partition.
-func (p Prefix) Depth() int { return len(p.segments) }
+func (p PermguardIDPrefix) Depth() int { return len(p.segments) }
 
 // Region is the region, when the prefix reaches it; empty otherwise.
-func (p Prefix) Region() string { return p.segment(0) }
+func (p PermguardIDPrefix) Region() string { return p.segment(0) }
 
 // Tenant is the tenant, when the prefix reaches it; empty for a prefix above it, which covers
 // every tenant.
-func (p Prefix) Tenant() Tenant { return Tenant(p.segment(1)) }
+func (p PermguardIDPrefix) Tenant() Tenant { return Tenant(p.segment(1)) }
 
 // Kind is the kind every identifier it covers is of, when the prefix reaches it; empty otherwise.
-func (p Prefix) Kind() Kind { return Kind(p.segment(2)) }
+func (p PermguardIDPrefix) Kind() Kind { return Kind(p.segment(2)) }
 
 // Pool is the pool every identifier it covers lies in, when the prefix reaches it below
 // `identity-pool/`; empty otherwise.
-func (p Prefix) Pool() Name {
+func (p PermguardIDPrefix) Pool() Name {
 	if p.Kind() != KindIdentityPool {
 		return ""
 	}
@@ -50,14 +50,14 @@ func (p Prefix) Pool() Name {
 
 // ObjectKind is the object kind every identifier it covers is of, when the prefix reaches it
 // below `identity-pool/{pool}/`; empty otherwise.
-func (p Prefix) ObjectKind() ObjectKind {
+func (p PermguardIDPrefix) ObjectKind() ObjectKind {
 	if p.Kind() != KindIdentityPool {
 		return ""
 	}
 	return ObjectKind(p.segment(4))
 }
 
-func (p Prefix) segment(at int) string {
+func (p PermguardIDPrefix) segment(at int) string {
 	if at >= len(p.segments) {
 		return ""
 	}
@@ -65,87 +65,88 @@ func (p Prefix) segment(at int) string {
 }
 
 // String writes the prefix in its canonical form, ending with `/`.
-func (p Prefix) String() string { return p.text }
+func (p PermguardIDPrefix) String() string { return p.text }
 
 // Covers says whether the identifier lies below the prefix, segment by segment. Both texts are
 // canonical and the prefix's ends with `/`, so this is the identifier's text starting with it.
-func (p Prefix) Covers(identifier Identifier) bool {
+func (p PermguardIDPrefix) Covers(identifier PermguardID) bool {
 	return p.text != "" && strings.HasPrefix(identifier.text, p.text)
 }
 
-// ParsePrefix reads a prefix in its canonical form, refusing every other spelling.
-func ParsePrefix(text string) (Prefix, error) {
+// ParsePermguardIDPrefix reads a prefix in its canonical form, refusing every other spelling.
+func ParsePermguardIDPrefix(text string) (PermguardIDPrefix, error) {
 	prefix, reason := readPrefix(text)
 	if reason != "" {
-		return Prefix{}, parseError(ExpectedPrefix, text, reason)
+		return PermguardIDPrefix{}, parseError(ExpectedPrefix, text, reason)
 	}
 	return prefix, nil
 }
 
-// NewPrefixOfScope covers every identifier created in `scope`: `…/{region}/`.
-func NewPrefixOfScope(scope Scope) (Prefix, error) {
-	return ParsePrefix(scope.String() + "/")
+// NewPermguardIDPrefixForScope covers every identifier created in `scope`: `…/{region}/`.
+func NewPermguardIDPrefixForScope(scope Scope) (PermguardIDPrefix, error) {
+	return ParsePermguardIDPrefix(scope.String() + "/")
 }
 
-// NewPrefixOfTenant covers every identifier of `tenant` in `scope`: `…/{region}/{tenant}/`.
-func NewPrefixOfTenant(scope Scope, tenant Tenant) (Prefix, error) {
+// NewPermguardIDPrefixForTenant covers every identifier of `tenant` in `scope`: `…/{region}/{tenant}/`.
+func NewPermguardIDPrefixForTenant(scope Scope, tenant Tenant) (PermguardIDPrefix, error) {
 	return newPrefix(scope, string(tenant))
 }
 
-// NewPrefixOfInstances covers every instance of `kind` of `tenant`, such as every Control Plane:
+// NewPermguardIDPrefixForInstances covers every instance of `kind` of `tenant`, such as every Control Plane:
 // `…/{tenant}/{kind}/`. Refused for a singleton, below which nothing lies, and for a kind only
 // `platform` has under an Account ID.
-func NewPrefixOfInstances(scope Scope, tenant Tenant, kind Kind) (Prefix, error) {
+func NewPermguardIDPrefixForInstances(scope Scope, tenant Tenant, kind Kind) (PermguardIDPrefix, error) {
 	return newPrefix(scope, string(tenant), string(kind))
 }
 
-// NewPrefixOfPool covers every object of the pool `pool` of `tenant`: `…/identity-pool/{pool}/`.
-func NewPrefixOfPool(scope Scope, tenant Tenant, pool Name) (Prefix, error) {
+// NewPermguardIDPrefixForPool covers every object of the pool `pool` of `tenant`:
+// `…/identity-pool/{pool}/`.
+func NewPermguardIDPrefixForPool(scope Scope, tenant Tenant, pool Name) (PermguardIDPrefix, error) {
 	return newPrefix(scope, string(tenant), string(KindIdentityPool), string(pool))
 }
 
-// NewPrefixOfPoolObjects covers every object of kind `objectKind` of the pool `pool`:
+// NewPermguardIDPrefixForPoolObjects covers every object of kind `objectKind` of the pool `pool`:
 // `…/identity-pool/{pool}/{object-kind}/`.
-func NewPrefixOfPoolObjects(scope Scope, tenant Tenant, pool Name, objectKind ObjectKind) (Prefix, error) {
+func NewPermguardIDPrefixForPoolObjects(scope Scope, tenant Tenant, pool Name, objectKind ObjectKind) (PermguardIDPrefix, error) {
 	return newPrefix(scope, string(tenant), string(KindIdentityPool), string(pool), string(objectKind))
 }
 
 // newPrefix is the prefix of `scope` and `segments`, each a whole segment, read as the parser
 // reads it.
-func newPrefix(scope Scope, segments ...string) (Prefix, error) {
+func newPrefix(scope Scope, segments ...string) (PermguardIDPrefix, error) {
 	text := scope.String() + "/"
 	for _, segment := range segments {
 		if strings.Contains(segment, "/") {
-			return Prefix{}, parseError(ExpectedPrefix, text+segment+"/", ReasonSegment)
+			return PermguardIDPrefix{}, parseError(ExpectedPrefix, text+segment+"/", ReasonSegment)
 		}
 		text += segment + "/"
 	}
-	return ParsePrefix(text)
+	return ParsePermguardIDPrefix(text)
 }
 
-func readPrefix(text string) (Prefix, ParseReason) {
+func readPrefix(text string) (PermguardIDPrefix, ParseReason) {
 	org, path, reason := splitText(text)
 	if reason != "" {
-		return Prefix{}, reason
+		return PermguardIDPrefix{}, reason
 	}
 	if !strings.HasSuffix(text, "/") {
-		return Prefix{}, ReasonMissingSlash
+		return PermguardIDPrefix{}, ReasonMissingSlash
 	}
 	if path == nil || *path == "/" || *path == "" {
 		// `permguard://{org}/` names the trust domain: a prefix reaches at least the partition.
-		return Prefix{}, ReasonShape
+		return PermguardIDPrefix{}, ReasonShape
 	}
 	segments, reason := splitSegments(strings.TrimSuffix(*path, "/"))
 	if reason != "" {
-		return Prefix{}, reason
+		return PermguardIDPrefix{}, reason
 	}
 	if !isPartition(segments[0]) {
-		return Prefix{}, ReasonPartition
+		return PermguardIDPrefix{}, ReasonPartition
 	}
 	if reason := coversSome(segments[1:]); reason != "" {
-		return Prefix{}, reason
+		return PermguardIDPrefix{}, reason
 	}
-	return Prefix{text: text, org: org, partition: segments[0], segments: segments[1:]}, ""
+	return PermguardIDPrefix{text: text, org: org, partition: segments[0], segments: segments[1:]}, ""
 }
 
 // coversSome says why the segments after a prefix's partition cannot be followed by more of any

@@ -17,7 +17,7 @@ import (
 // A reference is no identifier, and is refused wherever one is expected: a token's `resource` is
 // its Plane alone.
 type Reference struct {
-	plane  Identifier
+	plane  PermguardID
 	tenant Tenant
 	zone   string
 	ledger string
@@ -30,7 +30,7 @@ var (
 )
 
 // Plane is the identifier of the Plane that holds what the reference names: a token's `resource`.
-func (r Reference) Plane() Identifier { return r.plane }
+func (r Reference) Plane() PermguardID { return r.plane }
 
 // Tenant is the tenant the reference names.
 func (r Reference) Tenant() Tenant { return r.tenant }
@@ -64,7 +64,7 @@ func (r Reference) String() string {
 
 // NewReference writes the reference to `tenant` of `plane`, its zone and the zone's ledger and ref
 // when given, in the native form, refusing what the canonical form refuses.
-func NewReference(plane Identifier, tenant Tenant, zone, ledger, ref string) (Reference, error) {
+func NewReference(plane PermguardID, tenant Tenant, zone, ledger, ref string) (Reference, error) {
 	return ParseReference(Reference{plane: plane, tenant: tenant, zone: zone, ledger: ledger, ref: ref}.String())
 }
 
@@ -84,7 +84,7 @@ func ParseReference(text string) (Reference, error) {
 
 // referenceBelow reads the reference whose Plane is `plane` and whose text after it is `below`,
 // `/` first.
-func referenceBelow(plane Identifier, below string) (Reference, ParseReason) {
+func referenceBelow(plane PermguardID, below string) (Reference, ParseReason) {
 	path, ref, hasRef := strings.Cut(below, "@")
 	if strings.HasSuffix(path, "/") {
 		return Reference{}, ReasonTrailingSlash

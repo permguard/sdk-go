@@ -496,7 +496,7 @@ func TestANewAuthorityPlaneIsNeverFollowed(t *testing.T) {
 		t.Fatalf("the Authority Plane: %+v %v", held, err)
 	}
 	other := *source.held
-	other.identifier, _ = ParseIdentifier("permguard://acme.com/global/us-east-1/platform/authority-plane")
+	other.identifier, _ = ParsePermguardID("permguard://acme.com/global/us-east-1/platform/authority-plane")
 	other.url = "https://us.acme.com"
 	source.held, source.readAt = &other, time.Time{}
 	if held, err := source.authority(context.Background()); err != nil || held.identifier.String() != other.identifier.String() ||
@@ -507,7 +507,7 @@ func TestANewAuthorityPlaneIsNeverFollowed(t *testing.T) {
 		t.Fatalf("a document not followed is read again at once: %v", source.readAt)
 	}
 	moved := *source.held
-	moved.identifier, _ = ParseIdentifier("permguard://acme.com/global/eu-west-1/platform/authority-plane")
+	moved.identifier, _ = ParsePermguardID("permguard://acme.com/global/eu-west-1/platform/authority-plane")
 	moved.url, moved.issuer = "https://old.acme.com", "https://old"
 	source.held, source.readAt = &moved, time.Time{}
 	if held, err := source.authority(context.Background()); err != nil || held.url != authority.server.URL ||

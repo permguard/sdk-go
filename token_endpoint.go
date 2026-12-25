@@ -106,7 +106,7 @@ func (e *TokenEndpoint) exchange(ctx context.Context, form url.Values, shown *Ce
 	}
 	// A token is asked only toward a data plane of the Authority Plane's org and partition: no
 	// credential is ever shown to another installation.
-	if named, err := ParseIdentifier(e.resource); err != nil || named.Org() != authority.identifier.Org() ||
+	if named, err := ParsePermguardID(e.resource); err != nil || named.Org() != authority.identifier.Org() ||
 		named.Partition() != authority.identifier.Partition() {
 		return Token{}, usage(fmt.Sprintf("the resource %s is not of the Platform Plane's partition, %s/%s: its "+
 			"tokens would be asked of another installation", e.resource, authority.identifier.Org(),
