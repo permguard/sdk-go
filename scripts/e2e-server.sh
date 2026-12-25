@@ -136,13 +136,13 @@ prepare() {
   # which the Identity Source `local` proves. Its tokens are kept under this server's HOME.
   pg() {
     HOME="$dir/home" "$work/bin/permguard" --platform-endpoint "$platform" \
-      --platform permguard://localhost/global/local/platform-plane \
+      --platform permguard://cluster.local/global/default/platform-plane \
       --platform-anchor "$tls/ca.pem" --tls-ca-file "$tls/ca.pem" \
       --credential-cert "$tls/administrator.pem" --credential-key "$tls/administrator.key" "$@"
   }
-  local cp_=(--control-plane permguard://localhost/global/local/control-plane/local --control-endpoint "$control")
+  local cp_=(--control-plane permguard://cluster.local/global/default/control-plane/local --control-endpoint "$control")
   pg authority identities permissions attach administrator --tenant administration \
-    --resource permguard://localhost/global/local/control-plane/local \
+    --resource permguard://cluster.local/global/default/control-plane/local \
     --permission "zone-manager@plane/control/*" --permission "ledger-manager@plane/control/*" \
     --permission "ledger-pusher@plane/control/*" > /dev/null
   # Changing its own permissions revoked the administrator's tokens: the CLI asks new ones.
@@ -160,7 +160,7 @@ permit (
     resource
 );
 CEDAR
-  pg -w "$dir/ws" remote add origin permguard://localhost/global/local/control-plane/local --url "$control" > /dev/null
+  pg -w "$dir/ws" remote add origin permguard://cluster.local/global/default/control-plane/local --url "$control" > /dev/null
   local ledger=origin/tenants/application/profile/native/zones/e2e/ledgers/policies identity
   identity="$(pg -w "$dir/ws" checkout "$ledger" 2>&1 | grep -o 'accept-identity sha256:[0-9a-f]*' | head -1 | cut -d' ' -f2 || true)"
   pg -w "$dir/ws" checkout "$ledger" --accept-identity "$identity" > /dev/null
@@ -168,7 +168,7 @@ CEDAR
 
   # The application, its key made here and its certificate signed by the development CA; its identity
   # admits the source `local`, and holds `evaluator` on the zone toward every Data Plane.
-  local application=permguard://localhost/global/local/application/e2e
+  local application=permguard://cluster.local/global/default/application/e2e
   openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$dir/app/e2e.key" \
     -out "$dir/app/e2e.csr" -subj "/O=localhost/CN=e2e" 2> /dev/null
   chmod 600 "$dir/app/e2e.key"
@@ -178,7 +178,7 @@ CEDAR
     -extfile "$dir/app/e2e.ext" -out "$dir/app/e2e.pem" 2> /dev/null
   pg authority identities create e2e --tenant administration --source local --subject "$application" > /dev/null
   pg authority identities permissions attach e2e --tenant administration \
-    --resource permguard://localhost/global/local/data-plane/ \
+    --resource permguard://cluster.local/global/default/data-plane/ \
     --permission "evaluator@plane/data/tenant/application/profile/native/zone/${zone}/*" > /dev/null
 
   local scheme=https
@@ -196,7 +196,7 @@ configure tls config.local-tls.yml "$offset"
 configure mtls config.local-mtls.yml "$((offset + 200))"
 start tls
 start mtls
-echo "export E2E_RESOURCE=permguard://localhost/global/local/data-plane/local" > "$work/e2e.env"
+echo "export E2E_RESOURCE=permguard://cluster.local/global/default/data-plane/local" > "$work/e2e.env"
 prepare tls "$offset" TLS
 prepare mtls "$((offset + 200))" MTLS
 echo "$work"

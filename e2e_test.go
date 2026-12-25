@@ -169,7 +169,7 @@ func TestAgainstARealDataPlane(t *testing.T) {
 
 	// A data plane is proved by its identifier: another resource is refused at the handshake.
 	other, err := NewClient(tls.endpoint, WithCAFile(tls.trust),
-		WithResource("permguard://localhost/global/local/data-plane/other"), WithCredential(credentialOf(t, tls)),
+		WithResource("permguard://cluster.local/global/default/data-plane/other"), WithCredential(credentialOf(t, tls)),
 		WithExpectIdentifier())
 	if err != nil {
 		t.Fatal(err)

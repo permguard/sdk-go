@@ -424,7 +424,7 @@ func TestThePlatformPlanesDocumentIsCheckedAsTheSpecificationAsksAClient(t *test
 		t.Fatal(err)
 	}
 	authority, why := decodePlatform(served)
-	if why != "" || authority.identifier.String() != "permguard://localhost/global/local/authority-plane" ||
+	if why != "" || authority.identifier.String() != "permguard://cluster.local/global/default/authority-plane" ||
 		authority.issuer == "" || !strings.HasPrefix(authority.url, "https://") {
 		t.Fatalf("the document a Platform Plane serves: %s", why)
 	}
