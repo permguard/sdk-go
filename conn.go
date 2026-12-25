@@ -21,8 +21,8 @@ import (
 
 // The client's own HTTP/1.1 connections. A connection is the unit the target's rules speak of:
 // its handshake tells the listener's profile, a listener that asks for a client certificate runs
-// mutual TLS and one that asks for none runs TLS; it shows one attestation, the one its tokens are
-// bound to; it keeps the DPoP nonce its replica gave, and a request refused `use_dpop_nonce` is
+// mutual TLS and one that asks for none runs TLS; it shows one certificate, the one its tokens
+// are bound to; it keeps the DPoP nonce its replica gave, and a request refused `use_dpop_nonce` is
 // sent again on it, so the retry reaches the replica whose nonce it is.
 
 // listener is how the listener a connection reached authenticates its callers, as its handshake
@@ -57,7 +57,7 @@ func (b tlsBase) byDNSName() tlsBase {
 
 // handshakeConfig is the configuration of one handshake toward `serverName`, showing `shown` when
 // the server asks for a certificate, recording in `asked` whether it did.
-func (b tlsBase) handshakeConfig(serverName string, shown *attestation, asked *atomic.Bool, protocols []string) *tls.Config {
+func (b tlsBase) handshakeConfig(serverName string, shown *Certificate, asked *atomic.Bool, protocols []string) *tls.Config {
 	config := &tls.Config{MinVersion: tls.VersionTLS12}
 	if b.config != nil {
 		config = b.config.Clone()
@@ -103,8 +103,8 @@ type wireConn struct {
 	conn     net.Conn
 	reader   *bufio.Reader
 	listener listener
-	// shown is the attestation the handshake showed, nil when none was.
-	shown *attestation
+	// shown is the certificate the handshake showed, nil when none was.
+	shown *Certificate
 	// nonce is the DPoP nonce the connection's replica gave last.
 	nonce string
 	// broken is a connection that can carry no other request.
@@ -127,7 +127,7 @@ func (c counting) Read(buffer []byte) (int, error) {
 	return read, err
 }
 
-func newWireConn(conn net.Conn, on listener, shown *attestation) *wireConn {
+func newWireConn(conn net.Conn, on listener, shown *Certificate) *wireConn {
 	held := &wireConn{conn: conn, listener: on, shown: shown}
 	held.reader = bufio.NewReader(counting{conn: conn, count: &held.answered})
 	return held
@@ -135,7 +135,7 @@ func newWireConn(conn net.Conn, on listener, shown *attestation) *wireConn {
 
 // dialWire connects to `endpoint` (`http`, `https`, `grpcs` hosts alike), over TLS unless it is
 // `http`, showing `shown` when the server asks for a certificate.
-func dialWire(ctx context.Context, endpoint *url.URL, base tlsBase, shown *attestation) (*wireConn, error) {
+func dialWire(ctx context.Context, endpoint *url.URL, base tlsBase, shown *Certificate) (*wireConn, error) {
 	address := hostPort(endpoint)
 	var dialer net.Dialer
 	raw, err := dialer.DialContext(ctx, "tcp", address)

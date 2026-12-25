@@ -5,7 +5,7 @@ package permguard
 
 // The classes of a Refusal: those of the Permguard contracts' registry (`contracts/codes.json`),
 // and ClassAuthorization, the class every Permguard SDK gives a credential refused or a caller
-// without the right, which the Planes answer as a denial, `401` or `403`, without a class.
+// without the permission, which the Planes answer as a denial, `401` or `403`, without a class.
 const (
 	ClassValidation    = "validation"
 	ClassAuthorization = "authorization"
@@ -31,7 +31,7 @@ const (
 	// refusal: it is the context's error.
 	CodeConnectFailed = "connect_failed"
 	// CodeTLSClientCertificateRequired is a listener that asks for a client certificate, reached
-	// with an access key or a token, which have none.
+	// with a credential that shows none: a JWT, or a token given bound to a key.
 	CodeTLSClientCertificateRequired = "tls_client_certificate_required"
 	// CodeIdentityMismatch is a server reached that is not the Plane the client named: its
 	// certificate does not name the resource as its URI SAN (WithExpectIdentifier).
@@ -43,7 +43,7 @@ const (
 	CodeHTTPStatus = "http_status"
 	// CodeUnauthenticated is a credential refused, or a token the client will not send.
 	CodeUnauthenticated = "unauthenticated"
-	// CodeForbidden is a caller without the right for what it asked.
+	// CodeForbidden is a caller without the permission for what it asked.
 	CodeForbidden = "forbidden"
 	// CodeInvalidArgument is an identifier, a prefix, a reference or a resource refused.
 	CodeInvalidArgument = "invalid_argument"
@@ -52,8 +52,8 @@ const (
 	// CodeUseDPoPNonce is a DPoP proof without the replica's current nonce: the client signs again
 	// with the nonce the answer gives, once.
 	CodeUseDPoPNonce = "use_dpop_nonce"
-	// CodeInvalidDPoPProof is a DPoP proof refused; at the token endpoint, a token asked without
-	// the proof the Authority Plane requires.
+	// CodeInvalidDPoPProof is a DPoP proof refused; at the token endpoint, a JWT presented without
+	// the proof its token is bound by.
 	CodeInvalidDPoPProof = "invalid_dpop_proof"
 	// CodeInvalidTarget is a `resource` that is not among the caller's destinations.
 	CodeInvalidTarget = "invalid_target"

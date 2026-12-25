@@ -6,26 +6,27 @@ package permguard
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf16"
 )
 
 // The Platform Plane: where a client reads which Authority Plane its partition uses, its address
 // and the issuer its tokens carry, at PERMGUARD_PLATFORM_ENDPOINT, once when it first needs a
-// token and again every `platform.refresh`, 5 minutes. A new address or issuer of the same
-// Authority Plane applies at once; a document naming another Authority Plane, or published by
-// another Platform Plane, is another installation and is never followed: the client keeps the one
-// it holds. While the Platform Plane cannot be read, the document held serves.
+// token and again every `platform.refresh`, 5 minutes. The client checks of the document what the
+// specification asks a client, the same in every Permguard SDK: its version, 1, its org and
+// partition, and the Authority Plane's `identifier`, of that org and partition, `url`, an https
+// address, and `issuer`. Every other member, the Platform Plane's identifier, the Audit and
+// Inventory Planes, the infrastructure's sources and the digest, is a Host's and is read past. A
+// new address or issuer of the same Authority Plane applies at once; a document naming another
+// Authority Plane is another installation and is never followed: the client keeps the one it
+// holds and sends nothing toward the other. While the Platform Plane cannot be read, or answers a
+// document refused, the one held serves.
 
 // EnvPlatformEndpoint names the Platform Plane's address.
 const EnvPlatformEndpoint = "PERMGUARD_PLATFORM_ENDPOINT"
@@ -39,7 +40,8 @@ const (
 	platformReadLimit = 10 * time.Second
 )
 
-// authorityPlane is the Authority Plane a document names.
+// authorityPlane is the Authority Plane a document names: its identifier, of the document's org
+// and partition, where tokens are asked, and the `iss` its tokens carry.
 type authorityPlane struct {
 	identifier Identifier
 	url        string
@@ -50,10 +52,9 @@ type platformSource struct {
 	endpoint *url.URL
 	tls      tlsBase
 
-	mu       sync.Mutex
-	platform Identifier
-	held     *authorityPlane
-	readAt   time.Time
+	mu     sync.Mutex
+	held   *authorityPlane
+	readAt time.Time
 	// reading serializes the reads, so a refresh never holds back a token held.
 	reading sync.Mutex
 }
@@ -63,8 +64,8 @@ func newPlatformSource(endpoint string, tls tlsBase) (*platformSource, error) {
 	parsed, err := url.Parse(endpoint)
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
 		(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return nil, usage(fmt.Sprintf("the Platform Plane is reached at an https address without a path, not `%s` (%s)",
-			endpoint, EnvPlatformEndpoint))
+		return nil, usage(fmt.Sprintf("the Platform Plane's endpoint is an https:// address with no path, query, "+
+			"fragment or user: not %q", endpoint))
 	}
 	return &platformSource{endpoint: parsed, tls: tls.byDNSName()}, nil
 }
@@ -90,7 +91,7 @@ func (p *platformSource) authority(ctx context.Context) (authorityPlane, error) 
 	if held, fresh := p.fresh(); fresh {
 		return held, nil
 	}
-	platform, read, err := p.read(ctx)
+	read, err := p.read(ctx)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.readAt = time.Now()
@@ -100,10 +101,10 @@ func (p *platformSource) authority(ctx context.Context) (authorityPlane, error) 
 	case err != nil:
 		// The document held serves; the Platform Plane is read again sooner than a refresh.
 		p.readAt = p.readAt.Add(platformRetry - platformRefresh)
-	case p.held == nil:
-		p.platform, p.held = platform, read
-	case platform.String() == p.platform.String() && read.identifier.String() == p.held.identifier.String():
+	case p.held == nil || read.identifier.String() == p.held.identifier.String():
 		p.held = read
+	default:
+		// Another Authority Plane is another installation: never followed, the one held stays.
 	}
 	return *p.held, nil
 }
@@ -118,22 +119,22 @@ func (p *platformSource) fresh() (authorityPlane, bool) {
 	return *p.held, time.Since(p.readAt) < platformRefresh
 }
 
-// read reads the document and checks it whole.
-func (p *platformSource) read(ctx context.Context) (Identifier, *authorityPlane, error) {
+// read reads the document and checks it as a client does.
+func (p *platformSource) read(ctx context.Context) (*authorityPlane, error) {
 	ctx, cancel := context.WithTimeout(ctx, platformReadLimit)
 	defer cancel()
 	conn, err := dialWire(ctx, p.endpoint, p.tls, nil)
 	if err != nil {
-		return Identifier{}, nil, clientFailure(ctx, platformPlaneNamed, err)
+		return nil, clientFailure(ctx, platformPlaneNamed, err)
 	}
 	defer conn.close()
 	request, err := newRequest(http.MethodGet, strings.TrimRight(p.endpoint.String(), "/")+platformPath, "", nil)
 	if err != nil {
-		return Identifier{}, nil, usage(err.Error())
+		return nil, usage(err.Error())
 	}
 	response, payload, err := conn.roundTrip(ctx, request)
 	if err != nil {
-		return Identifier{}, nil, clientFailure(ctx, platformPlaneNamed, err)
+		return nil, clientFailure(ctx, platformPlaneNamed, err)
 	}
 	unread := func(why string) error {
 		return &Refusal{
@@ -142,238 +143,74 @@ func (p *platformSource) read(ctx context.Context) (Identifier, *authorityPlane,
 		}
 	}
 	if response.StatusCode != http.StatusOK {
-		return Identifier{}, nil, unread(fmt.Sprintf("it answered %d", response.StatusCode))
+		return nil, unread(fmt.Sprintf("it answered %d", response.StatusCode))
 	}
-	platform, authority, why := decodePlatform(payload)
+	authority, why := decodePlatform(payload)
 	if why != "" {
-		return Identifier{}, nil, unread(why)
+		return nil, unread(why)
 	}
-	return platform, authority, nil
+	return authority, nil
 }
 
-// platformDocument is the document's members, exactly those of the contract.
+// platformDocument is the document's members a client checks; every other is read past.
 type platformDocument struct {
-	Version   int64               `json:"version"`
-	Platform  string              `json:"platform"`
-	Org       string              `json:"org"`
-	Partition string              `json:"partition"`
-	Authority platformAuthority   `json:"authority"`
-	Audit     platformSharedPlane `json:"audit"`
-	Inventory platformSharedPlane `json:"inventory"`
-	Digest    string              `json:"digest"`
+	Version   *int64  `json:"version"`
+	Org       *string `json:"org"`
+	Partition *string `json:"partition"`
+	Authority *struct {
+		Identifier *string `json:"identifier"`
+		URL        *string `json:"url"`
+		Issuer     *string `json:"issuer"`
+	} `json:"authority"`
 }
 
-type platformAuthority struct {
-	Identifier string `json:"identifier"`
-	URL        string `json:"url"`
-	Issuer     string `json:"issuer"`
-}
-
-type platformSharedPlane struct {
-	Identifier string            `json:"identifier"`
-	Peer       string            `json:"peer"`
-	URL        string            `json:"url"`
-	History    []platformHistory `json:"history"`
-}
-
-type platformHistory struct {
-	Identifier string `json:"identifier"`
-	URL        string `json:"url"`
-}
-
-// decodePlatform reads a document: its members exactly those of the contract, every identifier in
-// its canonical form and of its kind, every Plane of the publisher's org and partition, every
-// address https, and its digest the one its content gives. It says why it is no document otherwise.
-func decodePlatform(payload []byte) (Identifier, *authorityPlane, string) {
+// decodePlatform reads a document as a client checks it: its version, 1, its org and partition,
+// and the Authority Plane's `identifier`, an `authority-plane` of that org and partition, `url`,
+// an https address, and `issuer`; a member it does not check is read past. It says why it is no
+// document otherwise.
+func decodePlatform(payload []byte) (*authorityPlane, string) {
 	if len(payload) > platformMaxBytes {
-		return Identifier{}, nil, fmt.Sprintf("it takes more than %d bytes", platformMaxBytes)
+		return nil, fmt.Sprintf("it takes more than %d bytes", platformMaxBytes)
 	}
+	// A member a reader does not know is ignored (`req1-iam-community.md` Version), as a later minor
+	// version may add one.
 	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.DisallowUnknownFields()
 	var document platformDocument
 	if err := decoder.Decode(&document); err != nil {
-		return Identifier{}, nil, fmt.Sprintf("it does not read: %v", err)
+		return nil, fmt.Sprintf("it does not read: %v", err)
 	}
 	if _, err := decoder.Token(); err != io.EOF {
-		return Identifier{}, nil, "it holds more than one JSON document"
+		return nil, "it holds more than one JSON document"
 	}
-	if document.Version != platformVersion {
-		return Identifier{}, nil, fmt.Sprintf("its version is %d, not %d", document.Version, platformVersion)
+	if document.Version == nil || *document.Version != platformVersion {
+		return nil, fmt.Sprintf("its version is not %d", platformVersion)
 	}
-	platform, err := ParseIdentifier(document.Platform)
-	if err != nil || platform.Kind() != KindPlatformPlane {
-		return Identifier{}, nil, fmt.Sprintf("`platform` is no `platform-plane`: `%s`", document.Platform)
+	if document.Org == nil || *document.Org == "" || document.Partition == nil || *document.Partition == "" {
+		return nil, "it names no org and partition"
 	}
-	if document.Org != platform.Org() || document.Partition != platform.Partition() {
-		return Identifier{}, nil, "its org and partition are not those of the Platform Plane that publishes it"
+	if document.Authority == nil {
+		return nil, "it names no Authority Plane"
 	}
-	named := []struct {
-		field, text string
-		kind        Kind
-	}{
-		{"authority.identifier", document.Authority.Identifier, KindAuthorityPlane},
-		{"audit.identifier", document.Audit.Identifier, KindAuditPlane},
-		{"inventory.identifier", document.Inventory.Identifier, KindInventoryPlane},
+	named := ""
+	if document.Authority.Identifier != nil {
+		named = *document.Authority.Identifier
 	}
-	for _, history := range document.Audit.History {
-		named = append(named, struct {
-			field, text string
-			kind        Kind
-		}{"audit.history", history.Identifier, KindAuditPlane})
+	identifier, err := ParseIdentifier(named)
+	if err != nil || identifier.Kind() != KindAuthorityPlane || identifier.Name() != "" ||
+		identifier.Org() != *document.Org || identifier.Partition() != *document.Partition {
+		return nil, fmt.Sprintf("the Authority Plane's `identifier` `%s` is no `%s` of %s/%s", named,
+			KindAuthorityPlane, *document.Org, *document.Partition)
 	}
-	for _, history := range document.Inventory.History {
-		named = append(named, struct {
-			field, text string
-			kind        Kind
-		}{"inventory.history", history.Identifier, KindInventoryPlane})
+	address := ""
+	if document.Authority.URL != nil {
+		address = *document.Authority.URL
 	}
-	var authority Identifier
-	for index, plane := range named {
-		identifier, err := ParseIdentifier(plane.text)
-		if err != nil || identifier.Kind() != plane.kind || identifier.Org() != platform.Org() ||
-			identifier.Partition() != platform.Partition() {
-			return Identifier{}, nil, fmt.Sprintf("`%s` is no `%s` of its partition: `%s`", plane.field, plane.kind, plane.text)
-		}
-		if index == 0 {
-			authority = identifier
-		}
+	parsed, err := url.Parse(address)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+		return nil, fmt.Sprintf("the Authority Plane's `url` `%s` is no https address", address)
 	}
-	addresses := []string{
-		document.Authority.URL, document.Audit.Peer, document.Audit.URL,
-		document.Inventory.Peer, document.Inventory.URL,
+	if document.Authority.Issuer == nil || *document.Authority.Issuer == "" {
+		return nil, "it names no issuer of the Authority Plane"
 	}
-	for _, history := range append(document.Audit.History, document.Inventory.History...) {
-		addresses = append(addresses, history.URL)
-	}
-	for _, address := range addresses {
-		parsed, err := url.Parse(address)
-		if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
-			return Identifier{}, nil, fmt.Sprintf("`%s` is no https address", address)
-		}
-	}
-	if document.Authority.Issuer == "" {
-		return Identifier{}, nil, "it names no issuer of the Authority Plane"
-	}
-	digest, err := platformDigest(payload)
-	if err != nil {
-		return Identifier{}, nil, err.Error()
-	}
-	if digest != document.Digest {
-		return Identifier{}, nil, fmt.Sprintf("its digest `%s` is not the one its content gives, `%s`", document.Digest, digest)
-	}
-	return platform, &authorityPlane{identifier: authority, url: document.Authority.URL, issuer: document.Authority.Issuer}, ""
-}
-
-// platformDigest is `sha256:` and the hex SHA-256 of the document without its digest, in its
-// RFC 8785 form.
-func platformDigest(payload []byte) (string, error) {
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.UseNumber()
-	var document map[string]any
-	if err := decoder.Decode(&document); err != nil {
-		return "", err
-	}
-	delete(document, "digest")
-	var canonical bytes.Buffer
-	if err := writeCanonical(&canonical, document); err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(canonical.Bytes())
-	return "sha256:" + hex.EncodeToString(sum[:]), nil
-}
-
-// writeCanonical writes `value` in its RFC 8785 form: members sorted by their UTF-16 code units,
-// no space, strings escaped as ECMAScript does. The document holds integers only.
-func writeCanonical(out *bytes.Buffer, value any) error {
-	switch held := value.(type) {
-	case nil:
-		out.WriteString("null")
-	case bool:
-		if held {
-			out.WriteString("true")
-		} else {
-			out.WriteString("false")
-		}
-	case json.Number:
-		integer, err := held.Int64()
-		if err != nil || integer > 1<<53 || integer < -(1<<53) {
-			return fmt.Errorf("`%s` is not an integer the document holds", held)
-		}
-		fmt.Fprintf(out, "%d", integer)
-	case string:
-		writeCanonicalString(out, held)
-	case []any:
-		out.WriteByte('[')
-		for index, item := range held {
-			if index > 0 {
-				out.WriteByte(',')
-			}
-			if err := writeCanonical(out, item); err != nil {
-				return err
-			}
-		}
-		out.WriteByte(']')
-	case map[string]any:
-		names := make([]string, 0, len(held))
-		for name := range held {
-			names = append(names, name)
-		}
-		sort.Slice(names, func(left, right int) bool {
-			return lessUTF16(names[left], names[right])
-		})
-		out.WriteByte('{')
-		for index, name := range names {
-			if index > 0 {
-				out.WriteByte(',')
-			}
-			writeCanonicalString(out, name)
-			out.WriteByte(':')
-			if err := writeCanonical(out, held[name]); err != nil {
-				return err
-			}
-		}
-		out.WriteByte('}')
-	default:
-		return fmt.Errorf("a value of type %T", value)
-	}
-	return nil
-}
-
-func writeCanonicalString(out *bytes.Buffer, text string) {
-	out.WriteByte('"')
-	for _, character := range text {
-		switch character {
-		case '"':
-			out.WriteString(`\"`)
-		case '\\':
-			out.WriteString(`\\`)
-		case '\b':
-			out.WriteString(`\b`)
-		case '\f':
-			out.WriteString(`\f`)
-		case '\n':
-			out.WriteString(`\n`)
-		case '\r':
-			out.WriteString(`\r`)
-		case '\t':
-			out.WriteString(`\t`)
-		default:
-			if character < 0x20 {
-				fmt.Fprintf(out, `\u%04x`, character)
-			} else {
-				out.WriteRune(character)
-			}
-		}
-	}
-	out.WriteByte('"')
-}
-
-func lessUTF16(left, right string) bool {
-	a, b := utf16.Encode([]rune(left)), utf16.Encode([]rune(right))
-	for index := 0; index < len(a) && index < len(b); index++ {
-		if a[index] != b[index] {
-			return a[index] < b[index]
-		}
-	}
-	return len(a) < len(b)
+	return &authorityPlane{identifier: identifier, url: address, issuer: *document.Authority.Issuer}, ""
 }

@@ -104,7 +104,7 @@ func jwkInt(t *testing.T, jwk map[string]string, name string) *big.Int {
 // vectorProofKey is the vector key `private` as the client's proof key, signing the algorithm the
 // client gives that key: its public JWK and thumbprint are the ones the client writes from the key,
 // never the vector's.
-func vectorProofKey(t *testing.T, private map[string]string) *proofKey {
+func vectorProofKey(t *testing.T, private map[string]string) *ProofKey {
 	t.Helper()
 	var signer crypto.Signer
 	switch private["kty"] {

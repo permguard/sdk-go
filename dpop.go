@@ -39,8 +39,9 @@ import (
 
 const proofType = "dpop+jwt"
 
-// proofKey signs DPoP proofs: an attestation's key, or one an access key's client generated.
-type proofKey struct {
+// ProofKey is the key DPoP proofs are signed with: a certificate's own key, one a credential
+// generated in memory, or the key a token given is bound to. Its String never shows the key.
+type ProofKey struct {
 	signer crypto.Signer
 	alg    string
 	jwk    map[string]string
@@ -48,9 +49,41 @@ type proofKey struct {
 	jkt string
 }
 
+// GenerateProofKey is a new EC P-256 key, kept in memory only: what a JWT's tokens are bound to.
+func GenerateProofKey() (*ProofKey, error) {
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, usage(fmt.Sprintf("the system's random source refused a key: %v", err))
+	}
+	return newProofKey(private)
+}
+
+// ProofKeyFromPEM reads a PEM private key a proof is signed with: PKCS#8, an EC key (SEC 1) or an
+// RSA key (PKCS#1), of EC P-256 or P-384, Ed25519 or RSA.
+func ProofKeyFromPEM(keyPEM []byte) (*ProofKey, error) {
+	signer, err := readPrivateKey(keyPEM)
+	if err != nil {
+		return nil, usage(err.Error())
+	}
+	key, err := newProofKey(signer)
+	if err != nil {
+		return nil, usage(err.Error())
+	}
+	return key, nil
+}
+
+// JKT is the RFC 7638 thumbprint of the key's public half: the `cnf.jkt` of a token bound to it.
+func (k *ProofKey) JKT() string { return k.jkt }
+
+// String names the key by its thumbprint, never its private half.
+func (k *ProofKey) String() string { return "the key " + k.jkt }
+
+// GoString names the key by its thumbprint, as String does.
+func (k *ProofKey) GoString() string { return k.String() }
+
 // newProofKey is the proof key of `signer`: EC P-256 or P-384, Ed25519, or RSA.
-func newProofKey(signer crypto.Signer) (*proofKey, error) {
-	key := &proofKey{signer: signer}
+func newProofKey(signer crypto.Signer) (*ProofKey, error) {
+	key := &ProofKey{signer: signer}
 	switch public := signer.Public().(type) {
 	case *ecdsa.PublicKey:
 		size := (public.Curve.Params().BitSize + 7) / 8
@@ -84,16 +117,6 @@ func newProofKey(signer crypto.Signer) (*proofKey, error) {
 	}
 	key.jkt, _ = thumbprint(key.jwk)
 	return key, nil
-}
-
-// generatedProofKey is a new EC P-256 key, kept in memory only: what binds an access key's tokens
-// when its client must prove a key.
-func generatedProofKey() (*proofKey, error) {
-	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, fmt.Errorf("the system's random source refused a key: %w", err)
-	}
-	return newProofKey(private)
 }
 
 // thumbprint is the RFC 7638 thumbprint of a JWK: its required members, in order, without spaces;
@@ -149,7 +172,7 @@ type proofClaims struct {
 
 // proof is a proof of a request of `method` to `url`, beside `token` when there is one, carrying
 // `nonce` once the connection was given one.
-func (k *proofKey) proof(method, url, token, nonce string, now time.Time) (string, error) {
+func (k *ProofKey) proof(method, url, token, nonce string, now time.Time) (string, error) {
 	jti := make([]byte, 16)
 	if _, err := rand.Read(jti); err != nil {
 		return "", fmt.Errorf("the system's random source refused: %w", err)
@@ -158,7 +181,7 @@ func (k *proofKey) proof(method, url, token, nonce string, now time.Time) (strin
 }
 
 // proofWithJTI is the proof of `proof` with its `jti` given: what the DPoP vectors fix.
-func (k *proofKey) proofWithJTI(jti, method, url, token, nonce string, now time.Time) (string, error) {
+func (k *ProofKey) proofWithJTI(jti, method, url, token, nonce string, now time.Time) (string, error) {
 	if cut := strings.IndexAny(url, "?#"); cut >= 0 {
 		url = url[:cut]
 	}
@@ -196,7 +219,7 @@ func compactJSON(value any) ([]byte, error) {
 }
 
 // sign signs as JWS asks of the key's algorithm: ECDSA as `r ‖ s`, RSA as PSS.
-func (k *proofKey) sign(message []byte) ([]byte, error) {
+func (k *ProofKey) sign(message []byte) ([]byte, error) {
 	switch k.alg {
 	case "EdDSA":
 		return k.signer.Sign(rand.Reader, message, crypto.Hash(0))

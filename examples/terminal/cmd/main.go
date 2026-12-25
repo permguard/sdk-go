@@ -22,11 +22,11 @@ func main() {
 	}
 	var options []permguard.Option
 	if resource := os.Getenv("PERMGUARD_RESOURCE"); resource != "" {
-		credentials, err := permguard.CredentialsFromEnv()
+		credential, err := permguard.CredentialFromEnv()
 		if err != nil {
 			log.Fatal(err)
 		}
-		options = append(options, permguard.WithResource(resource), permguard.WithCredentials(credentials))
+		options = append(options, permguard.WithResource(resource), permguard.WithCredential(credential))
 	}
 
 	client, err := permguard.NewClient(endpoint, options...)

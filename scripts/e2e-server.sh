@@ -2,22 +2,25 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 #
-# Starts the Permguard build this SDK pins (PERMGUARD_CONTRACT) as one all-in-one process on
-# loopback, its Control and Data Planes over TLS, the Data Plane's HTTP listener without mutual TLS
-# and its gRPC listener with it, and decisions asked with a credential only. It publishes a ledger
+# Starts the Permguard build this SDK pins (PERMGUARD_CONTRACT) as two all-in-one processes on
+# loopback, one whose Planes listen over TLS (config.local-tls.yml) and one over mutual TLS
+# (config.local-mtls.yml), each deciding nothing without a credential. In each it publishes a ledger
 # `e2e/policies` that permits `User:alice` to `read` and nothing else, and gives `evaluator` on its
-# zone, toward every Data Plane, to an application `…/application/e2e`, whose certificate the
-# development authority signs here, and to a service account `e2e` of the tenant `application`,
-# whose key file it writes. Prints the directory it works in; `$dir/e2e.env` holds the variables the
-# end-to-end tests read, and `scripts/e2e-server.sh stop <directory>` stops the server.
+# zone, toward every Data Plane, to an application `…/application/e2e`: an identity of the tenant
+# `administration` admitting the development CA's Identity Source `local`, whose certificate that
+# server's development CA signs here. Prints the directory it works in; `$dir/e2e.env` holds the
+# variables the end-to-end tests read, and `scripts/e2e-server.sh stop <directory>` stops both servers.
 #
 # The binaries come from E2E_PERMGUARD_BIN when it names a directory holding `permguard-all-in-one` and
 # `permguard`; else from the release PERMGUARD_CONTRACT names when it is a tag; else they are built
-# from the commit it names. E2E_PORT_OFFSET moves every port when another server holds them.
+# from the commit it names. E2E_PORT_OFFSET moves every port when another server holds them; the
+# mutual-TLS server's are 200 above.
 set -euo pipefail
 
 if [[ "${1:-}" == "stop" ]]; then
-  kill "$(cat "$2/server.pid")" 2>/dev/null || true
+  for pid in "$2"/*/server.pid; do
+    kill "$(cat "$pid")" 2>/dev/null || true
+  done
   exit 0
 fi
 
@@ -25,11 +28,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 pinned="$(tr -d '[:space:]' < "$root/PERMGUARD_CONTRACT")"
 work="${1:-$(mktemp -d)}"
 work="$(mkdir -p "$work" && cd "$work" && pwd)"
-mkdir -p "$work/bin" "$work/ws" "$work/app" "$work/home"
-# The CLI keeps its tokens under HOME, so HOME moves into the work directory. rustup and cargo find
-# their toolchains under the old one unless told: they keep it.
-export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
-export HOME="$work/home"
+mkdir -p "$work/bin"
 
 if [[ -n "${E2E_PERMGUARD_BIN:-}" ]]; then
   cp "$E2E_PERMGUARD_BIN/permguard-all-in-one" "$E2E_PERMGUARD_BIN/permguard" "$work/bin/"
@@ -51,68 +50,109 @@ else
   cargo build --quiet --manifest-path "$work/src/Cargo.toml" -p permguard-all-in-one -p permguard-cli >&2
   cp "$work/src/target/debug/permguard-all-in-one" "$work/src/target/debug/permguard" "$work/bin/"
 fi
-if [[ -d "$work/src" ]]; then
-  cp "$work/src/crates/permguard-all-in-one/config.local.yml" "$work/config.yml"
-else
-  curl -fsSL "https://raw.githubusercontent.com/permguard/permguard/${pinned}/crates/permguard-all-in-one/config.local.yml" \
-    -o "$work/config.yml"
-fi
 
-# Every port moved by the offset; the Control and Data Planes over TLS, each serving its own
-# attestation, which the CLI proves by its URI SAN; the Data Plane's gRPC listener with mutual TLS;
-# no decision served without a credential.
+# The development configuration `$1` of the pinned build.
+configuration_of() {
+  if [[ -d "$work/src" ]]; then
+    cat "$work/src/crates/permguard-all-in-one/$1"
+  else
+    curl -fsSL "https://raw.githubusercontent.com/permguard/permguard/${pinned}/crates/permguard-all-in-one/$1"
+  fi
+}
+
+# Whether the Data Plane's listeners of the configuration `$1` ask for a credential: a setting, never
+# a comment that names it.
+asks_credential() {
+  awk '/^[^ #]/ { data = ($0 ~ /^dataPlane:/) } data && /^ +client_auth: credential *$/ { found = 1 } END { exit !found }' "$1"
+}
+
+grant='      - operations: [decision.evaluate]
+        selector: "plane/data/*"
+'
 offset="${E2E_PORT_OFFSET:-0}"
-for port in 5443 5444 5445 6443 7443 8443 9443 10443 11443; do
-  perl -pi -e "s/(127\.0\.0\.1|localhost):${port}\b/\$1:$((port + offset))/g" "$work/config.yml"
-done
-control=$((6443 + offset))
-data=$((7443 + offset))
-mtls=$((7443 + offset + 1))
-platform="https://localhost:$((11443 + offset))"
-perl -0pi -e '
-  s/      - operations: \[decision\.evaluate\]\n        selector: "plane\/data\/\*"\n//;
-  s/working_dir: \.volume\/all-in-one/working_dir: volume/;
-  s{(controlPlane:\n  public:\n    http:\n      enabled: true\n      addr: 127\.0\.0\.1:(\d+)\n)(    grpc:\n      enabled: true\n      addr: 127\.0\.0\.1:\d+\n)}
-   {$1      public_url: "https://localhost:$2"\n      tls:\n        cert: tls/control-plane.pem\n        key: tls/control-plane.key\n$3      tls:\n        cert: tls/control-plane.pem\n        key: tls/control-plane.key\n};
-  s{(dataPlane:\n  public:\n    http:\n      enabled: true\n      addr: 127\.0\.0\.1:(\d+)\n)    grpc:\n      enabled: true\n      addr: 127\.0\.0\.1:\d+\n}
-   {$1      public_url: "https://localhost:$2"\n      tls:\n        cert: tls/data-plane.pem\n        key: tls/data-plane.key\n    grpc:\n      enabled: true\n      addr: 127.0.0.1:MTLS\n      tls:\n        cert: tls/data-plane.pem\n        key: tls/data-plane.key\n        client_auth: attestation\n};
-' "$work/config.yml"
-perl -pi -e "s/MTLS/${mtls}/" "$work/config.yml"
-grep -q 'client_auth: attestation' "$work/config.yml" || { echo "the configuration did not take the TLS listeners" >&2; exit 1; }
 
-(cd "$work" && exec "$work/bin/permguard-all-in-one" "$work/config.yml" > "$work/server.log" 2>&1) &
-echo $! > "$work/server.pid"
-tls="$work/volume/tls"
-for _ in $(seq 1 180); do
-  if ! kill -0 "$(cat "$work/server.pid")" 2>/dev/null; then
-    echo "the server stopped; its log:" >&2
-    tail -20 "$work/server.log" >&2
+# Writes the configuration `$2` in `$work/$1`, its ports moved by `$3`, its volume `volume`, and
+# no decision served without a credential.
+configure() {
+  local name="$1" config="$2" shift="$3"
+  local dir="$work/$name"
+  mkdir -p "$dir/ws" "$dir/app" "$dir/home"
+  configuration_of "$config" > "$dir/config.yml"
+  SHIFT="$shift" GRANT="$grant" perl -0pi -e '
+    s/(127\.0\.0\.1|localhost):(5443|5444|5445|6443|7443|8443|9443|10443|11443)\b/$1.":".($2+$ENV{SHIFT})/ge;
+    s/^working_dir: .*$/working_dir: volume/m;
+    s/\Q$ENV{GRANT}\E// or die "$ARGV: no development grant of decision.evaluate to take out\n";
+  ' "$dir/config.yml"
+  if [[ "$name" == mtls ]] && ! asks_credential "$dir/config.yml"; then
+    echo "${config}: its Data Plane's listeners ask no credential" >&2
     exit 1
   fi
-  if [[ -f "$tls/ca.pem" ]] && curl -fsS --cacert "$tls/ca.pem" "$platform/.well-known/permguard-platform" > /dev/null 2>&1 \
-    && curl -fsS --cacert "$tls/ca.pem" "https://localhost:${data}/.well-known/permguard-pdp-v1-configuration" > /dev/null 2>&1; then
-    break
+  if [[ "$name" == tls ]] && asks_credential "$dir/config.yml"; then
+    echo "${config}: its Data Plane's listeners ask a credential" >&2
+    exit 1
   fi
-  sleep 1
-done
-
-# The development administrator, with the certificate the development authority attests.
-pg() {
-  "$work/bin/permguard" --platform-endpoint "$platform" --platform permguard://localhost/global/local/platform-plane \
-    --platform-anchor "$tls/ca.pem" --tls-ca-file "$tls/ca.pem" \
-    --tls-cert-file "$tls/administrator.pem" --tls-key-file "$tls/administrator.key" "$@"
 }
-cp_=(--control-plane permguard://localhost/global/local/control-plane/local --control-endpoint "https://localhost:${control}")
-pg authority rights set permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator \
-  --resource permguard://localhost/global/local/control-plane/local \
-  --scope "zone-manager@plane/control/*" --scope "ledger-manager,ledger-pusher@plane/control/*" > /dev/null
-# Changing its own rights revoked the administrator's tokens: the CLI asks new ones.
-rm -rf "$HOME/.permguard/cli/tokens"
-pg "${cp_[@]}" zones create e2e > /dev/null
-pg "${cp_[@]}" ledgers create policies --zone e2e > /dev/null
-zone="$(pg "${cp_[@]}" zones get e2e -o json | sed -n 's/.*"id": *"\([^"]*\)".*/\1/p' | head -1)"
-pg -w "$work/ws" init policies --language cedar > /dev/null
-cat > "$work/ws/cedar/policies.cedar" <<'CEDAR'
+
+# Starts the server of `$work/$1`.
+start() {
+  local dir="$work/$1"
+  (cd "$dir" && exec "$work/bin/permguard-all-in-one" "$dir/config.yml" > "$dir/server.log" 2>&1) &
+  echo $! > "$dir/server.pid"
+}
+
+# Waits for the server of `$work/$1`, its ports moved by `$2`, prepares it and writes the variables of
+# its Data Plane, `E2E_<$3>_*`, to `$work/e2e.env`.
+prepare() {
+  local name="$1" shift="$2" prefix="$3"
+  local dir="$work/$name"
+  local tls="$dir/volume/tls"
+  local platform="https://localhost:$((11443 + shift))"
+  local control="https://localhost:$((6443 + shift))"
+  local data="https://localhost:$((7443 + shift))"
+  local ready=""
+  for _ in $(seq 1 180); do
+    if ! kill -0 "$(cat "$dir/server.pid")" 2>/dev/null; then
+      echo "the ${name} server stopped; its log:" >&2
+      tail -20 "$dir/server.log" >&2
+      exit 1
+    fi
+    # The Data Plane answers once it listens, the mutual-TLS one shown the development developer's
+    # certificate.
+    if [[ -f "$tls/ca.pem" ]] && curl -fsS --cacert "$tls/ca.pem" "$platform/.well-known/permguard-platform" > /dev/null 2>&1 \
+      && curl -sS --cacert "$tls/ca.pem" --cert "$tls/developer.pem" --key "$tls/developer.key" -o /dev/null \
+        "$data/.well-known/permguard-pdp-v1-configuration" 2>/dev/null; then
+      ready=yes
+      break
+    fi
+    sleep 1
+  done
+  if [[ -z "$ready" ]]; then
+    echo "the ${name} server never served; its log:" >&2
+    tail -20 "$dir/server.log" >&2
+    exit 1
+  fi
+
+  # The development administrator, with its credential: the certificate the development CA signed,
+  # which the Identity Source `local` proves. Its tokens are kept under this server's HOME.
+  pg() {
+    HOME="$dir/home" "$work/bin/permguard" --platform-endpoint "$platform" \
+      --platform permguard://localhost/global/local/platform-plane \
+      --platform-anchor "$tls/ca.pem" --tls-ca-file "$tls/ca.pem" \
+      --credential-cert "$tls/administrator.pem" --credential-key "$tls/administrator.key" "$@"
+  }
+  local cp_=(--control-plane permguard://localhost/global/local/control-plane/local --control-endpoint "$control")
+  pg authority identities permissions attach administrator --tenant administration \
+    --resource permguard://localhost/global/local/control-plane/local \
+    --permission "zone-manager@plane/control/*" --permission "ledger-manager@plane/control/*" \
+    --permission "ledger-pusher@plane/control/*" > /dev/null
+  # Changing its own permissions revoked the administrator's tokens: the CLI asks new ones.
+  rm -rf "$dir/home/.permguard/cli/tokens"
+  pg "${cp_[@]}" zones create e2e > /dev/null
+  pg "${cp_[@]}" ledgers create policies --zone e2e > /dev/null
+  local zone
+  zone="$(pg "${cp_[@]}" zones get e2e -o json | sed -n 's/.*"id": *"\([^"]*\)".*/\1/p' | head -1)"
+  pg -w "$dir/ws" init policies --language cedar > /dev/null
+  cat > "$dir/ws/cedar/policies.cedar" <<'CEDAR'
 @alias("alice-reads")
 permit (
     principal == User::"alice",
@@ -120,39 +160,43 @@ permit (
     resource
 );
 CEDAR
-pg -w "$work/ws" remote add origin permguard://localhost/global/local/control-plane/local --url "https://localhost:${control}" > /dev/null
-ledger=origin/tenants/application/profile/native/zones/e2e/ledgers/policies
-identity="$(pg -w "$work/ws" checkout "$ledger" 2>&1 | grep -o 'accept-identity sha256:[0-9a-f]*' | head -1 | cut -d' ' -f2 || true)"
-pg -w "$work/ws" checkout "$ledger" --accept-identity "$identity" > /dev/null
-pg -w "$work/ws" apply -m "e2e policies" > /dev/null
+  pg -w "$dir/ws" remote add origin permguard://localhost/global/local/control-plane/local --url "$control" > /dev/null
+  local ledger=origin/tenants/application/profile/native/zones/e2e/ledgers/policies identity
+  identity="$(pg -w "$dir/ws" checkout "$ledger" 2>&1 | grep -o 'accept-identity sha256:[0-9a-f]*' | head -1 | cut -d' ' -f2 || true)"
+  pg -w "$dir/ws" checkout "$ledger" --accept-identity "$identity" > /dev/null
+  pg -w "$dir/ws" apply -m "e2e policies" > /dev/null
 
-# The application, its key made here and its certificate signed by the development authority.
-application=permguard://localhost/global/local/application/e2e
-openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$work/app/e2e.key" \
-  -out "$work/app/e2e.csr" -subj "/O=localhost/CN=e2e" 2> /dev/null
-chmod 600 "$work/app/e2e.key"
-printf 'subjectAltName=URI:%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\n' \
-  "$application" > "$work/app/e2e.ext"
-openssl x509 -req -in "$work/app/e2e.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca.key" -CAcreateserial -days 2 \
-  -extfile "$work/app/e2e.ext" -out "$work/app/e2e.pem" 2> /dev/null
-pg authority rights set "$application" --resource permguard://localhost/global/local/data-plane/ \
-  --scope "evaluator@plane/data/tenant/application/profile/native/zone/${zone}/*" > /dev/null
+  # The application, its key made here and its certificate signed by the development CA; its identity
+  # admits the source `local`, and holds `evaluator` on the zone toward every Data Plane.
+  local application=permguard://localhost/global/local/application/e2e
+  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$dir/app/e2e.key" \
+    -out "$dir/app/e2e.csr" -subj "/O=localhost/CN=e2e" 2> /dev/null
+  chmod 600 "$dir/app/e2e.key"
+  printf 'subjectAltName=URI:%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\n' \
+    "$application" > "$dir/app/e2e.ext"
+  openssl x509 -req -in "$dir/app/e2e.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca.key" -CAcreateserial -days 2 \
+    -extfile "$dir/app/e2e.ext" -out "$dir/app/e2e.pem" 2> /dev/null
+  pg authority identities create e2e --tenant administration --source local --subject "$application" > /dev/null
+  pg authority identities permissions attach e2e --tenant administration \
+    --resource permguard://localhost/global/local/data-plane/ \
+    --permission "evaluator@plane/data/tenant/application/profile/native/zone/${zone}/*" > /dev/null
 
-# The service account and its access key.
-pg authority service-accounts create e2e --tenant application > /dev/null
-pg authority keys create e2e --tenant application --secret-out "$work/app/e2e.secret" > /dev/null
-pg authority rights set permguard://localhost/global/local/authority-plane/tenants/application/service-account/e2e \
-  --resource permguard://localhost/global/local/data-plane/ \
-  --scope "evaluator@plane/data/tenant/application/profile/native/zone/${zone}/*" > /dev/null
-
-cat > "$work/e2e.env" <<ENV
-export E2E_HTTPS=https://localhost:${data}
-export E2E_GRPCS=grpcs://localhost:${mtls}
-export E2E_RESOURCE=permguard://localhost/global/local/data-plane/local
-export E2E_CA_FILE=$tls/ca.pem
-export E2E_SECRET_KEY_FILE=$work/app/e2e.secret
-export PERMGUARD_PLATFORM_ENDPOINT=$platform
-export PERMGUARD_TLS_CERT_FILE=$work/app/e2e.pem
-export PERMGUARD_TLS_KEY_FILE=$work/app/e2e.key
+  local scheme=https
+  [[ "$name" == mtls ]] && scheme=grpcs
+  cat >> "$work/e2e.env" <<ENV
+export E2E_${prefix}_ENDPOINT=${scheme}://localhost:$((7443 + shift))
+export E2E_${prefix}_PLATFORM=$platform
+export E2E_${prefix}_CA_FILE=$tls/ca.pem
+export E2E_${prefix}_CERT=$dir/app/e2e.pem
+export E2E_${prefix}_KEY=$dir/app/e2e.key
 ENV
+}
+
+configure tls config.local-tls.yml "$offset"
+configure mtls config.local-mtls.yml "$((offset + 200))"
+start tls
+start mtls
+echo "export E2E_RESOURCE=permguard://localhost/global/local/data-plane/local" > "$work/e2e.env"
+prepare tls "$offset" TLS
+prepare mtls "$((offset + 200))" MTLS
 echo "$work"

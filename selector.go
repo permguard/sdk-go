@@ -168,7 +168,7 @@ const (
 	SelectorEveryTenant SelectorForm = "every_tenant"
 )
 
-// Selector names the resources a right reaches.
+// Selector names the resources an assignment reaches.
 type Selector struct {
 	form SelectorForm
 	at   Resource
