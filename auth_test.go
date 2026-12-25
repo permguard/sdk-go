@@ -93,7 +93,7 @@ func TestACertificatesTokenTowardAMutualTLSListenerIsBoundToItsCertificate(t *te
 func TestSec017ATokenThatIsNotTheOneAskedIsNeverSent(t *testing.T) {
 	ca := newTestCA(t)
 	authority := newTestAuthority(t, ca)
-	authority.audience = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02"
+	authority.audience = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-02"
 	certFile, keyFile := ca.credentialFiles(t, t.TempDir(), newECKey(t), testOrders, time.Now().Add(time.Hour))
 	credential := fromFiles(t, certFile, keyFile)
 	endpoint, check := testHTTPPlane(t, ca, false, "")
@@ -245,7 +245,7 @@ func TestTheServerIsProvedToBeTheResourceWhenAsked(t *testing.T) {
 	credential := fromFiles(t, certFile, keyFile)
 	proved, _ := testHTTPPlane(t, ca, false, testResource)
 	permitted(t, clientOf(t, ca, authority, proved, credential, WithExpectIdentifier()))
-	other, check := testHTTPPlane(t, ca, false, "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02")
+	other, check := testHTTPPlane(t, ca, false, "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-02")
 	_, err := clientOf(t, ca, authority, other, credential, WithExpectIdentifier()).Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
 	var refusal *Refusal
 	if !errors.As(err, &refusal) || refusal.Class != ClassConflict || refusal.Code != CodeIdentityMismatch ||
@@ -276,7 +276,7 @@ func TestAClientWithACredentialNamesItsResourceAndItsPlatformPlane(t *testing.T)
 		{WithCredential(credential), WithPlatformEndpoint("https://platform.acme.com:11443")},
 		{WithCredential(credential), WithResource(testResource), WithPlatformEndpoint("http://platform.acme.com:11443")},
 		{
-			WithCredential(credential), WithResource("permguard://acme.com/global/eu-west-1/control-plane/billing"),
+			WithCredential(credential), WithResource("permguard://acme.com/global/eu-west-1/platform/control-plane/billing"),
 			WithPlatformEndpoint("https://platform.acme.com:11443"),
 		},
 	} {
@@ -291,7 +291,7 @@ func TestAClientWithACredentialNamesItsResourceAndItsPlatformPlane(t *testing.T)
 	if _, err := NewClient("http://dp-01.billing.acme.internal:7443", WithCredential(credential), WithResource(testResource)); refusalCode(err) != CodeUsage {
 		t.Errorf("a credential over the clear: %v", err)
 	}
-	if _, err := NewClient("https://dp-01.billing.acme.internal:7443", WithResource("permguard://acme.com/global/eu-west-1/data-plane/")); refusalCode(err) != CodeInvalidArgument {
+	if _, err := NewClient("https://dp-01.billing.acme.internal:7443", WithResource("permguard://acme.com/global/eu-west-1/platform/data-plane/")); refusalCode(err) != CodeInvalidArgument {
 		t.Errorf("a prefix as the resource: %v", err)
 	}
 	endpoint, check := testHTTPPlane(t, ca, false, "")
@@ -424,17 +424,17 @@ func TestThePlatformPlanesDocumentIsCheckedAsTheSpecificationAsksAClient(t *test
 		t.Fatal(err)
 	}
 	authority, why := decodePlatform(served)
-	if why != "" || authority.identifier.String() != "permguard://cluster.local/global/default/authority-plane" ||
+	if why != "" || authority.identifier.String() != "permguard://cluster.local/global/local-region/platform/authority-plane" ||
 		authority.issuer == "" || !strings.HasPrefix(authority.url, "https://") {
 		t.Fatalf("the document a Platform Plane serves: %s", why)
 	}
-	const checked = `{"version":1,"org":"acme.com","partition":"global","authority":{"identifier":"permguard://acme.com/global/eu-west-1/authority-plane","url":"https://ap.acme.com:8443","issuer":"https://ap.acme.com:8443"}}`
+	const checked = `{"version":1,"org":"acme.com","partition":"global","authority":{"identifier":"permguard://acme.com/global/eu-west-1/platform/authority-plane","url":"https://ap.acme.com:8443","issuer":"https://ap.acme.com:8443"}}`
 	for name, read := range map[string]string{
 		"the members a client checks only": checked,
 		"a member it does not know":        strings.Replace(string(served), `"version":1`, `"later":{"sources":[]},"version":1`, 1),
 		"another digest":                   strings.Replace(string(served), `"digest":"sha256:8`, `"digest":"sha256:9`, 1),
-		"another platform kind":            strings.Replace(string(served), `default/platform-plane"`, `default/audit-plane"`, 1),
-		"an audit plane of another kind":   strings.Replace(string(served), `default/audit-plane"`, `default/inventory-plane"`, 1),
+		"another platform kind":            strings.Replace(string(served), `platform/platform-plane"`, `platform/audit-plane/default"`, 1),
+		"an audit plane of another kind":   strings.Replace(string(served), `audit-plane/default"`, `inventory-plane/default"`, 1),
 		"no infrastructure":                strings.Replace(string(served), `"infrastructure":{"sources":[{"kind":"x509","name":"local"}]},`, ``, 1),
 		"every member a Host's all wrong": strings.Replace(checked, `"version":1`, `"version":1,"platform":"not an identifier",`+
 			`"audit":{"identifier":7,"url":"http://audit","history":"none"},"inventory":[],"infrastructure":"none",`+
@@ -456,15 +456,15 @@ func TestThePlatformPlanesDocumentIsCheckedAsTheSpecificationAsksAClient(t *test
 		"no partition":                    strings.Replace(checked, `"partition":"global",`, ``, 1),
 		"an empty partition":              strings.Replace(checked, `"partition":"global"`, `"partition":""`, 1),
 		"no authority":                    `{"version":1,"org":"acme.com","partition":"global"}`,
-		"no identifier":                   strings.Replace(checked, `"identifier":"permguard://acme.com/global/eu-west-1/authority-plane",`, ``, 1),
-		"an identifier not an identifier": strings.Replace(checked, `"permguard://acme.com/global/eu-west-1/authority-plane"`, `"not an identifier"`, 1),
-		"an identifier of another kind":   strings.Replace(checked, `eu-west-1/authority-plane"`, `eu-west-1/audit-plane"`, 1),
+		"no identifier":                   strings.Replace(checked, `"identifier":"permguard://acme.com/global/eu-west-1/platform/authority-plane",`, ``, 1),
+		"an identifier not an identifier": strings.Replace(checked, `"permguard://acme.com/global/eu-west-1/platform/authority-plane"`, `"not an identifier"`, 1),
+		"an identifier of another kind":   strings.Replace(checked, `platform/authority-plane"`, `platform/audit-plane/default"`, 1),
 		"an identifier of another org":    strings.Replace(checked, `"org":"acme.com"`, `"org":"other.com"`, 1),
 		"an identifier of another partition": strings.Replace(checked, `"partition":"global"`,
 			`"partition":"0198f2aa-0000-7000-8000-000000000010"`, 1),
 		"the served one of another partition": strings.Replace(string(served), `"partition":"global"`,
 			`"partition":"0198f2aa-0000-7000-8000-000000000010"`, 1),
-		"the served one of another kind": strings.Replace(string(served), `default/authority-plane"`, `default/audit-plane"`, 1),
+		"the served one of another kind": strings.Replace(string(served), `platform/authority-plane"`, `platform/audit-plane/default"`, 1),
 		"an http url":                    strings.Replace(checked, `"url":"https://ap.acme.com:8443"`, `"url":"http://ap.acme.com:8443"`, 1),
 		"no url":                         strings.Replace(checked, `"url":"https://ap.acme.com:8443",`, ``, 1),
 		"a url no host":                  strings.Replace(checked, `"url":"https://ap.acme.com:8443"`, `"url":"https://"`, 1),
@@ -496,7 +496,7 @@ func TestANewAuthorityPlaneIsNeverFollowed(t *testing.T) {
 		t.Fatalf("the Authority Plane: %+v %v", held, err)
 	}
 	other := *source.held
-	other.identifier, _ = ParseIdentifier("permguard://acme.com/global/us-east-1/authority-plane")
+	other.identifier, _ = ParseIdentifier("permguard://acme.com/global/us-east-1/platform/authority-plane")
 	other.url = "https://us.acme.com"
 	source.held, source.readAt = &other, time.Time{}
 	if held, err := source.authority(context.Background()); err != nil || held.identifier.String() != other.identifier.String() ||
@@ -507,7 +507,7 @@ func TestANewAuthorityPlaneIsNeverFollowed(t *testing.T) {
 		t.Fatalf("a document not followed is read again at once: %v", source.readAt)
 	}
 	moved := *source.held
-	moved.identifier, _ = ParseIdentifier("permguard://acme.com/global/eu-west-1/authority-plane")
+	moved.identifier, _ = ParseIdentifier("permguard://acme.com/global/eu-west-1/platform/authority-plane")
 	moved.url, moved.issuer = "https://old.acme.com", "https://old"
 	source.held, source.readAt = &moved, time.Time{}
 	if held, err := source.authority(context.Background()); err != nil || held.url != authority.server.URL ||
@@ -542,8 +542,8 @@ func TestARefreshNamingAnotherAuthorityPlaneSendsNothingTowardIt(t *testing.T) {
 		t.Fatalf("the first token: %v", err)
 	}
 	for _, names := range []*testNamed{
-		{"permguard://acme.com/global/us-east-1/authority-plane", "acme.com", "global", other.server.URL},
-		{"permguard://evil.com/global/eu-west-1/authority-plane", "evil.com", "global", other.server.URL},
+		{"permguard://acme.com/global/us-east-1/platform/authority-plane", "acme.com", "global", other.server.URL},
+		{"permguard://evil.com/global/eu-west-1/platform/authority-plane", "evil.com", "global", other.server.URL},
 	} {
 		authority.mu.Lock()
 		authority.names = names
@@ -566,7 +566,7 @@ func TestARefreshNamingAnotherAuthorityPlaneSendsNothingTowardIt(t *testing.T) {
 	if other.requests.Load() != 0 || reached.Load() != 0 || len(other.asks) != 0 {
 		t.Fatalf("the other Authority Plane was reached: %d requests, %d connection states", other.requests.Load(), reached.Load())
 	}
-	if held, _ := platform.fresh(); held.identifier.String() != "permguard://acme.com/global/eu-west-1/authority-plane" ||
+	if held, _ := platform.fresh(); held.identifier.String() != "permguard://acme.com/global/eu-west-1/platform/authority-plane" ||
 		held.url != authority.server.URL {
 		t.Fatalf("the Authority Plane held is %+v", held)
 	}
@@ -578,8 +578,8 @@ func TestARefreshNamingAnotherAuthorityPlaneSendsNothingTowardIt(t *testing.T) {
 func TestAResourceOfAnotherPartitionGetsNoToken(t *testing.T) {
 	ca := newTestCA(t)
 	for name, resource := range map[string]string{
-		"another partition": "permguard://acme.com/0198f2aa-0000-7000-8000-000000000010/eu-west-1/data-plane/billing-dp-01",
-		"another org":       "permguard://other.com/global/eu-west-1/data-plane/billing-dp-01",
+		"another partition": "permguard://acme.com/0198f2aa-0000-7000-8000-000000000010/eu-west-1/platform/data-plane/billing-dp-01",
+		"another org":       "permguard://other.com/global/eu-west-1/platform/data-plane/billing-dp-01",
 	} {
 		t.Run(name, func(t *testing.T) {
 			authority := newTestAuthority(t, ca)

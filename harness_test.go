@@ -48,8 +48,8 @@ import (
 // the certificate the token is bound to, and the audience.
 
 const (
-	testResource = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
-	testOrders   = "permguard://acme.com/global/eu-west-1/application/orders"
+	testResource = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01"
+	testOrders   = "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders"
 )
 
 type testCA struct {
@@ -294,19 +294,19 @@ func newTestAuthority(t *testing.T, ca *testCA) *testAuthority {
 
 func (a *testAuthority) document() []byte {
 	body := map[string]any{
-		"version": 1, "platform": "permguard://acme.com/global/eu-west-1/platform-plane",
+		"version": 1, "platform": "permguard://acme.com/global/eu-west-1/platform/platform-plane",
 		"org": "acme.com", "partition": "global",
 		"infrastructure": map[string]any{"sources": []any{map[string]any{"name": "acme-ca", "kind": "x509"}}},
 		"authority": map[string]any{
-			"identifier": "permguard://acme.com/global/eu-west-1/authority-plane",
+			"identifier": "permguard://acme.com/global/eu-west-1/platform/authority-plane",
 			"url":        a.server.URL, "issuer": "https://issuer.acme.com",
 		},
 		"audit": map[string]any{
-			"identifier": "permguard://acme.com/global/eu-west-1/audit-plane",
+			"identifier": "permguard://acme.com/global/eu-west-1/platform/audit-plane/default",
 			"peer":       "https://audit.acme.internal:5445", "url": "https://audit.acme.com:9443", "history": []any{},
 		},
 		"inventory": map[string]any{
-			"identifier": "permguard://acme.com/global/eu-west-1/inventory-plane",
+			"identifier": "permguard://acme.com/global/eu-west-1/platform/inventory-plane/default",
 			"peer":       "https://inventory.acme.internal:5445", "url": "https://inventory.acme.com:10443", "history": []any{},
 		},
 	}
@@ -395,7 +395,7 @@ func (a *testAuthority) serve(response http.ResponseWriter, request *http.Reques
 			refuse(http.StatusUnauthorized, "invalid_client")
 			return
 		}
-		subject = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/" + claims["sub"].(string)
+		subject = "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/" + claims["sub"].(string)
 	case len(certificates) > 0:
 		intermediates := x509.NewCertPool()
 		for _, intermediate := range certificates[1:] {
@@ -656,7 +656,7 @@ func permitted(t *testing.T, client *Client) {
 func givenAccessToken(audience string, confirmation map[string]any, expires time.Time) string {
 	header, _ := json.Marshal(map[string]string{"typ": "at+jwt", "alg": "EdDSA"})
 	claims, _ := json.Marshal(map[string]any{
-		"iss": "https://issuer.acme.com", "sub": "permguard://acme.com/global/eu-west-1/application/orders",
+		"iss": "https://issuer.acme.com", "sub": "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders",
 		"aud": audience, "cnf": confirmation, "exp": expires.Unix(),
 	})
 	return b64(header) + "." + b64(claims) + ".c2lnbmF0dXJl"

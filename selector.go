@@ -33,7 +33,7 @@ var componentPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 type Resource struct {
 	host   bool
 	plane  string
-	tenant string
+	tenant Tenant
 	zone   string
 	ledger string
 }
@@ -45,7 +45,7 @@ func (r Resource) IsHost() bool { return r.host }
 func (r Resource) Plane() string { return r.plane }
 
 // Tenant is the resource's tenant; empty above it.
-func (r Resource) Tenant() string { return r.tenant }
+func (r Resource) Tenant() Tenant { return r.tenant }
 
 // Zone is the zone's id; empty above it.
 func (r Resource) Zone() string { return r.zone }
@@ -63,7 +63,7 @@ func (r Resource) String() string {
 	}
 	text := "plane/" + r.plane
 	if r.tenant != "" {
-		text += "/tenant/" + r.tenant
+		text += "/tenant/" + string(r.tenant)
 	}
 	if r.zone != "" {
 		text += "/profile/native/zone/" + r.zone
@@ -80,7 +80,7 @@ func (r Resource) parts() []string {
 		return []string{"host"}
 	}
 	parts := []string{r.plane}
-	for _, part := range []string{r.tenant, r.zone, r.ledger} {
+	for _, part := range []string{string(r.tenant), r.zone, r.ledger} {
 		if part == "" {
 			break
 		}
@@ -91,7 +91,7 @@ func (r Resource) parts() []string {
 
 // NewResource writes the resource of `plane`, and of its tenant, zone and ledger when given, in
 // the native form, refusing what the native form refuses.
-func NewResource(plane, tenant, zone, ledger string) (Resource, error) {
+func NewResource(plane string, tenant Tenant, zone, ledger string) (Resource, error) {
 	return ParseResource(Resource{plane: plane, tenant: tenant, zone: zone, ledger: ledger}.String())
 }
 
@@ -123,10 +123,10 @@ func readResource(text string) (Resource, string) {
 	if len(rest) == 0 {
 		return resource, ""
 	}
-	if len(rest) < 2 || rest[0] != "tenant" || !isTenant(rest[1]) {
-		return Resource{}, "below a Plane comes its tenant: `tenant/{tenant}`, `administration`, `application` or a UUID"
+	if len(rest) < 2 || rest[0] != "tenant" || !Tenant(rest[1]).IsValid() {
+		return Resource{}, "below a Plane comes its tenant: `tenant/{tenant}`, `platform` or an Account ID, 16 decimal digits"
 	}
-	resource.tenant = rest[1]
+	resource.tenant = Tenant(rest[1])
 	below := rest[2:]
 	if len(below) == 0 {
 		return resource, ""
@@ -164,7 +164,7 @@ const (
 	SelectorUnder SelectorForm = "under"
 	// SelectorNative covers a tenant's native resources: `…/tenant/{tenant}/profile/native/*`.
 	SelectorNative SelectorForm = "native"
-	// SelectorEveryTenant covers every tenant of a Plane but `administration`: `…/tenant/*`.
+	// SelectorEveryTenant covers every tenant of a Plane, `platform` included: `…/tenant/*`.
 	SelectorEveryTenant SelectorForm = "every_tenant"
 )
 
@@ -213,8 +213,7 @@ func (s Selector) Covers(resource Resource) bool {
 	case SelectorNative:
 		return len(parts) >= 3 && equalParts(at, parts[:2])
 	case SelectorEveryTenant:
-		return !resource.host && resource.plane == s.at.plane && resource.tenant != "" &&
-			resource.tenant != TenantAdministration
+		return !resource.host && resource.plane == s.at.plane && resource.tenant != ""
 	default:
 		return false
 	}
@@ -266,10 +265,10 @@ func readSelector(text string) (Selector, string) {
 		if parts[5] != "native" {
 			return Selector{}, fmt.Sprintf("the resource profile is `native`, never `%s`", parts[5])
 		}
-		if !isTenant(parts[3]) {
+		if !Tenant(parts[3]).IsValid() {
 			return Selector{}, fmt.Sprintf("`%s` is not a tenant", parts[3])
 		}
-		return Selector{form: SelectorNative, at: Resource{plane: parts[1], tenant: parts[3]}}, ""
+		return Selector{form: SelectorNative, at: Resource{plane: parts[1], tenant: Tenant(parts[3])}}, ""
 	}
 	resource, why := readResource(above)
 	if why != "" {
@@ -299,4 +298,13 @@ func equalParts(left, right []string) bool {
 		}
 	}
 	return true
+}
+
+// refused is why `text` is refused, the text cut to 256 bytes so a refusal never echoes a large
+// input whole.
+func refused(text, why string) string {
+	if len(text) > 256 {
+		text = text[:256] + "…"
+	}
+	return fmt.Sprintf("`%s` is refused: %s", text, why)
 }

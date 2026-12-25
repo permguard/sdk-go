@@ -20,9 +20,9 @@ type testPDPServer struct {
 	testing *testing.T
 }
 
-// tenantElsewhere is a tenant other than `application`, which the requests of these tests name
-// beside their zone: it reaches the plane as written, on both transports.
-const tenantElsewhere = "0198f2aa-0000-7000-8000-000000000077"
+// tenantElsewhere is an Account ID, a tenant other than `platform`, which the requests of these
+// tests name beside their zone: it reaches the plane as written, on both transports.
+const tenantElsewhere = "1048293746102938"
 
 func (server *testPDPServer) Evaluate(
 	ctx context.Context,

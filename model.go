@@ -51,8 +51,8 @@ type EvaluationOptions struct {
 
 // EvaluateRequest is the payload of permguard.api.pdp.native.v1.
 type EvaluateRequest struct {
-	// Tenant is the tenant the zone belongs to: `administration`, `application` or a UUID in
-	// lower case; empty is `application`. The zone is looked for among that tenant's alone.
+	// Tenant is the tenant the zone belongs to: `platform` or an Account ID, 16 decimal digits;
+	// empty is `platform`. The zone is looked for among that tenant's alone.
 	Tenant          string             `json:"tenant,omitempty"`
 	Zone            string             `json:"zone"`
 	Ledger          string             `json:"ledger"`

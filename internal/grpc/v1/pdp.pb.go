@@ -506,8 +506,8 @@ type EvaluateRequest struct {
 	// (DEC-0019, BUG-0209). A plane that cannot sign refuses rather than answer
 	// unsigned.
 	RequestNonce *string `protobuf:"bytes,14,opt,name=request_nonce,json=requestNonce,proto3,oneof" json:"request_nonce,omitempty"`
-	// The tenant the zone belongs to: `administration`, `application` or a UUID
-	// in lower case; `application` when empty. The zone and the ledger are
+	// The tenant the zone belongs to: `platform` or an Account ID, 16 decimal
+	// digits; `platform` when empty. The zone and the ledger are
 	// looked for among that tenant's alone: one of another tenant is, to this
 	// request, one the plane does not serve.
 	Tenant        string `protobuf:"bytes,15,opt,name=tenant,proto3" json:"tenant,omitempty"`
@@ -1499,8 +1499,8 @@ type EventStore struct {
 	// Which of the ledger's profiles. `default` when empty, and it must be a
 	// profile of this interface's type.
 	Profile string `protobuf:"bytes,3,opt,name=profile,proto3" json:"profile,omitempty"`
-	// The tenant the zone belongs to: `administration`, `application` or a UUID
-	// in lower case; `application` when empty. The zone and the ledger are
+	// The tenant the zone belongs to: `platform` or an Account ID, 16 decimal
+	// digits; `platform` when empty. The zone and the ledger are
 	// looked for among that tenant's alone: one of another tenant is, to this
 	// submission, one the plane does not serve.
 	Tenant        string `protobuf:"bytes,4,opt,name=tenant,proto3" json:"tenant,omitempty"`

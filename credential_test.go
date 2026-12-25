@@ -222,7 +222,7 @@ func TestACertificateSendsAClientIDOnlyWhenItNamesAPermguardID(t *testing.T) {
 		}
 	}
 	key := newECKey(t)
-	two := ca.issueNamed(t, key.Public(), []string{testOrders, "permguard://acme.com/global/eu-west-1/application/invoices"}, nil, time.Now().Add(time.Hour))
+	two := ca.issueNamed(t, key.Public(), []string{testOrders, "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/invoices"}, nil, time.Now().Add(time.Hour))
 	certFile, keyFile := ca.credentialFilesOf(t, t.TempDir(), key, two)
 	if _, err := CredentialFromFiles(certFile, keyFile, ""); refusalCode(err) != CodeUsage || !strings.Contains(err.Error(), "2 Permguard IDs") {
 		t.Fatalf("a certificate naming two Permguard IDs: %v", err)
@@ -442,14 +442,14 @@ func TestATokenGivenWithItsKeyIsProvedByItAndNeverRenewed(t *testing.T) {
 			}
 
 			other, err := NewClient(endpoint, WithCAFile(ca.file), WithCredential(given),
-				WithResource("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02"))
+				WithResource("permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-02"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer other.Close()
 			_, err = other.Evaluate(context.Background(), &EvaluateRequest{Zone: "z", Ledger: "l"})
 			refusedSaying(t, "another data plane", err,
-				"the token given is not for permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02: its `aud` names another destination")
+				"the token given is not for permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-02: its `aud` names another destination")
 			if len(check.calls()) != 1 {
 				t.Fatalf("a token was sent to another data plane: %v", check.calls())
 			}
@@ -677,6 +677,6 @@ func TestATokenGivenNamesItsDataPlaneAsAStringOrAnArrayOfOne(t *testing.T) {
 	if _, err := CredentialFromToken(given(`["`+testResource+`"]`), key); err != nil {
 		t.Fatalf("an aud of one: %v", err)
 	}
-	_, err = CredentialFromToken(given(`["`+testResource+`","permguard://acme.com/global/eu-west-1/authority-plane"]`), key)
+	_, err = CredentialFromToken(given(`["`+testResource+`","permguard://acme.com/global/eu-west-1/platform/authority-plane"]`), key)
 	refusedSaying(t, "an aud of two", err, "the token given names no `aud`, the one Plane it is for: a string, or an array of one")
 }

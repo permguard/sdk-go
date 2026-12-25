@@ -113,8 +113,8 @@ func WithCredential(credential Credential) Option {
 }
 
 // WithResource names the data plane the client asks, by its identifier,
-// `permguard://{org}/{partition}/{region}/data-plane/{name}`: the destination its tokens are asked
-// for, given by the caller and never taken from what the server says.
+// `permguard://{org}/{partition}/{region}/{tenant}/data-plane/{name}`: the destination its tokens
+// are asked for, given by the caller and never taken from what the server says.
 func WithResource(identifier string) Option {
 	return func(options *clientOptions) error {
 		options.resource = identifier

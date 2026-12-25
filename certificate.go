@@ -150,7 +150,7 @@ func clientIDOf(uris []string) (string, error) {
 		return named[0], nil
 	case len(named) > 1:
 		return "", fmt.Errorf("the certificate names %d Permguard IDs as URI SANs: a credential proves one", len(named))
-	case len(uris) == 1 && strings.HasPrefix(uris[0], "spiffe://"):
+	case len(uris) == 1 && strings.HasPrefix(uris[0], spiffeScheme):
 		return uris[0], nil
 	}
 	return "", nil
