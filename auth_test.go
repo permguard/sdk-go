@@ -433,8 +433,8 @@ func TestThePlatformPlanesDocumentIsCheckedAsTheSpecificationAsksAClient(t *test
 		"the members a client checks only": checked,
 		"a member it does not know":        strings.Replace(string(served), `"version":1`, `"later":{"sources":[]},"version":1`, 1),
 		"another digest":                   strings.Replace(string(served), `"digest":"sha256:8`, `"digest":"sha256:9`, 1),
-		"another platform kind":            strings.Replace(string(served), `local/platform-plane"`, `local/audit-plane"`, 1),
-		"an audit plane of another kind":   strings.Replace(string(served), `local/audit-plane"`, `local/inventory-plane"`, 1),
+		"another platform kind":            strings.Replace(string(served), `default/platform-plane"`, `default/audit-plane"`, 1),
+		"an audit plane of another kind":   strings.Replace(string(served), `default/audit-plane"`, `default/inventory-plane"`, 1),
 		"no infrastructure":                strings.Replace(string(served), `"infrastructure":{"sources":[{"kind":"x509","name":"local"}]},`, ``, 1),
 		"every member a Host's all wrong": strings.Replace(checked, `"version":1`, `"version":1,"platform":"not an identifier",`+
 			`"audit":{"identifier":7,"url":"http://audit","history":"none"},"inventory":[],"infrastructure":"none",`+
@@ -464,7 +464,7 @@ func TestThePlatformPlanesDocumentIsCheckedAsTheSpecificationAsksAClient(t *test
 			`"partition":"0198f2aa-0000-7000-8000-000000000010"`, 1),
 		"the served one of another partition": strings.Replace(string(served), `"partition":"global"`,
 			`"partition":"0198f2aa-0000-7000-8000-000000000010"`, 1),
-		"the served one of another kind": strings.Replace(string(served), `local/authority-plane"`, `local/audit-plane"`, 1),
+		"the served one of another kind": strings.Replace(string(served), `default/authority-plane"`, `default/audit-plane"`, 1),
 		"an http url":                    strings.Replace(checked, `"url":"https://ap.acme.com:8443"`, `"url":"http://ap.acme.com:8443"`, 1),
 		"no url":                         strings.Replace(checked, `"url":"https://ap.acme.com:8443",`, ``, 1),
 		"a url no host":                  strings.Replace(checked, `"url":"https://ap.acme.com:8443"`, `"url":"https://"`, 1),
