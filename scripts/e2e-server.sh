@@ -6,9 +6,9 @@
 # loopback, one whose Planes listen over TLS (config.local-tls.yml) and one over mutual TLS
 # (config.local-mtls.yml), each deciding nothing without a credential. In each it publishes a ledger
 # `e2e/policies` that permits `User:alice` to `read` and nothing else, and gives `evaluator` on its
-# zone, toward every Data Plane, to an application `…/application/e2e`: an identity of the tenant
-# `administration` admitting the development CA's Identity Source `local`, whose certificate that
-# server's development CA signs here. Prints the directory it works in; `$dir/e2e.env` holds the
+# zone, toward every Data Plane, to an application `…/platform/identity-pool/default/application/e2e`:
+# an identity of the tenant `platform`, of type `application`, admitting the development CA's
+# Identity Source `local`, whose certificate that server's development CA signs here. Prints the directory it works in; `$dir/e2e.env` holds the
 # variables the end-to-end tests read, and `scripts/e2e-server.sh stop <directory>` stops both servers.
 #
 # The binaries come from E2E_PERMGUARD_BIN when it names a directory holding `permguard-all-in-one` and
@@ -136,13 +136,13 @@ prepare() {
   # which the Identity Source `local` proves. Its tokens are kept under this server's HOME.
   pg() {
     HOME="$dir/home" "$work/bin/permguard" --platform-endpoint "$platform" \
-      --platform permguard://cluster.local/global/default/platform-plane \
+      --platform permguard://cluster.local/global/local-region/platform/platform-plane \
       --platform-anchor "$tls/ca.pem" --tls-ca-file "$tls/ca.pem" \
       --credential-cert "$tls/administrator.pem" --credential-key "$tls/administrator.key" "$@"
   }
-  local cp_=(--control-plane permguard://cluster.local/global/default/control-plane/local --control-endpoint "$control")
-  pg authority identities permissions attach administrator --tenant administration \
-    --resource permguard://cluster.local/global/default/control-plane/local \
+  local cp_=(--control-plane permguard://cluster.local/global/local-region/platform/control-plane/default --control-endpoint "$control")
+  pg authority identities permissions attach administrator \
+    --resource permguard://cluster.local/global/local-region/platform/control-plane/default \
     --permission "zone-manager@plane/control/*" --permission "ledger-manager@plane/control/*" \
     --permission "ledger-pusher@plane/control/*" > /dev/null
   # Changing its own permissions revoked the administrator's tokens: the CLI asks new ones.
@@ -160,15 +160,16 @@ permit (
     resource
 );
 CEDAR
-  pg -w "$dir/ws" remote add origin permguard://cluster.local/global/default/control-plane/local --url "$control" > /dev/null
-  local ledger=origin/tenants/application/profile/native/zones/e2e/ledgers/policies identity
+  pg -w "$dir/ws" remote add origin permguard://cluster.local/global/local-region/platform/control-plane/default --url "$control" > /dev/null
+  local ledger=origin/tenants/platform/profile/native/zones/e2e/ledgers/policies identity
   identity="$(pg -w "$dir/ws" checkout "$ledger" 2>&1 | grep -o 'accept-identity sha256:[0-9a-f]*' | head -1 | cut -d' ' -f2 || true)"
   pg -w "$dir/ws" checkout "$ledger" --accept-identity "$identity" > /dev/null
   pg -w "$dir/ws" apply -m "e2e policies" > /dev/null
 
-  # The application, its key made here and its certificate signed by the development CA; its identity
-  # admits the source `local`, and holds `evaluator` on the zone toward every Data Plane.
-  local application=permguard://cluster.local/global/default/application/e2e
+  # The application, its key made here and its certificate signed by the development CA; its identity,
+  # of type `application`, admits the source `local`, which vouches for either type, and holds
+  # `evaluator` on the zone toward every Data Plane.
+  local application=permguard://cluster.local/global/local-region/platform/identity-pool/default/application/e2e
   openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$dir/app/e2e.key" \
     -out "$dir/app/e2e.csr" -subj "/O=localhost/CN=e2e" 2> /dev/null
   chmod 600 "$dir/app/e2e.key"
@@ -176,10 +177,10 @@ CEDAR
     "$application" > "$dir/app/e2e.ext"
   openssl x509 -req -in "$dir/app/e2e.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca.key" -CAcreateserial -days 2 \
     -extfile "$dir/app/e2e.ext" -out "$dir/app/e2e.pem" 2> /dev/null
-  pg authority identities create e2e --tenant administration --source local --subject "$application" > /dev/null
-  pg authority identities permissions attach e2e --tenant administration \
-    --resource permguard://cluster.local/global/default/data-plane/ \
-    --permission "evaluator@plane/data/tenant/application/profile/native/zone/${zone}/*" > /dev/null
+  pg authority identities create e2e --type application --source local --subject "$application" > /dev/null
+  pg authority identities permissions attach e2e \
+    --resource permguard://cluster.local/global/local-region/platform/data-plane/ \
+    --permission "evaluator@plane/data/tenant/platform/profile/native/zone/${zone}/*" > /dev/null
 
   local scheme=https
   [[ "$name" == mtls ]] && scheme=grpcs
@@ -196,7 +197,7 @@ configure tls config.local-tls.yml "$offset"
 configure mtls config.local-mtls.yml "$((offset + 200))"
 start tls
 start mtls
-echo "export E2E_RESOURCE=permguard://cluster.local/global/default/data-plane/local" > "$work/e2e.env"
+echo "export E2E_RESOURCE=permguard://cluster.local/global/local-region/platform/data-plane/default" > "$work/e2e.env"
 prepare tls "$offset" TLS
 prepare mtls "$((offset + 200))" MTLS
 echo "$work"

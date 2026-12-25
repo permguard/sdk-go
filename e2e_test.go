@@ -15,8 +15,9 @@ import (
 
 // The two servers `scripts/e2e-server.sh` started, from the Permguard build PERMGUARD_CONTRACT
 // pins, each serving a ledger `e2e/policies` that permits `User:alice` to `read`: one whose Planes
-// listen over TLS, one over mutual TLS. In each, an application `…/application/e2e`, an identity of
-// the tenant `administration` proved by the development CA's Identity Source `local`, holds
+// listen over TLS, one over mutual TLS. In each, an application
+// `…/platform/identity-pool/default/application/e2e`, an identity of the tenant `platform` of type
+// `application` proved by the development CA's Identity Source `local`, holds
 // `evaluator` on the zone toward every Data Plane; its certificate and key are the credential the
 // environment names.
 type e2eServer struct {
@@ -123,16 +124,17 @@ func TestAgainstARealDataPlane(t *testing.T) {
 				t.Fatalf("an unknown ledger: %v", err)
 			}
 
-			// The tenant beside the zone: `application`, the zone's own, decides as when left out;
-			// another tenant holds no such zone, so the request is refused, never decided.
+			// The tenant beside the zone: `platform`, the zone's own, decides as when left out;
+			// another tenant, an Account ID, holds no such zone, so the request is refused, never
+			// decided.
 			named := ask("alice")
-			named.Tenant = "application"
+			named.Tenant = string(TenantPlatform)
 			permit, err = client.Evaluate(ctx, named)
 			if err != nil || !permit.Decision {
 				t.Fatalf("alice reads, the tenant named: %+v %v", permit, err)
 			}
 			elsewhere := ask("alice")
-			elsewhere.Tenant = "0198f2aa-0000-7000-8000-000000000077"
+			elsewhere.Tenant = "1048293746102938"
 			_, err = client.Evaluate(ctx, elsewhere)
 			if !errors.As(err, &refusal) || refusal.Class != ClassAuthorization || refusal.Code != CodeForbidden {
 				t.Fatalf("a zone of another tenant: %v", err)
@@ -169,7 +171,7 @@ func TestAgainstARealDataPlane(t *testing.T) {
 
 	// A data plane is proved by its identifier: another resource is refused at the handshake.
 	other, err := NewClient(tls.endpoint, WithCAFile(tls.trust),
-		WithResource("permguard://cluster.local/global/default/data-plane/other"), WithCredential(credentialOf(t, tls)),
+		WithResource("permguard://cluster.local/global/local-region/platform/data-plane/other"), WithCredential(credentialOf(t, tls)),
 		WithExpectIdentifier())
 	if err != nil {
 		t.Fatal(err)
