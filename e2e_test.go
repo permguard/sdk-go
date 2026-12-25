@@ -13,31 +13,51 @@ import (
 	"time"
 )
 
-// The data plane `scripts/e2e-server.sh` started, from the Permguard build PERMGUARD_CONTRACT pins,
-// serving a ledger `e2e/policies` that permits `User:alice` to `read`. Its HTTP listener runs TLS,
-// its gRPC listener mutual TLS. An application `…/application/e2e`, an identity of the tenant
-// `administration` proved by the development CA's Identity Source `local`, holds `evaluator` on the
-// zone toward every Data Plane; its certificate and key are the credential the environment names.
+// The two servers `scripts/e2e-server.sh` started, from the Permguard build PERMGUARD_CONTRACT
+// pins, each serving a ledger `e2e/policies` that permits `User:alice` to `read`: one whose Planes
+// listen over TLS, one over mutual TLS. In each, an application `…/application/e2e`, an identity of
+// the tenant `administration` proved by the development CA's Identity Source `local`, holds
+// `evaluator` on the zone toward every Data Plane; its certificate and key are the credential the
+// environment names.
 type e2eServer struct {
-	https, grpcs, resource string
-	trust                  string
+	endpoint, platform, trust, cert, key string
 }
 
-func e2eEnvironment(t *testing.T) e2eServer {
+func e2eEnvironment(t *testing.T) (resource string, tls, mtls e2eServer) {
 	t.Helper()
-	server := e2eServer{
-		https:    os.Getenv("E2E_HTTPS"),
-		grpcs:    os.Getenv("E2E_GRPCS"),
-		resource: os.Getenv("E2E_RESOURCE"),
+	of := func(prefix string) e2eServer {
+		server := e2eServer{
+			endpoint: os.Getenv("E2E_" + prefix + "_ENDPOINT"),
+			platform: os.Getenv("E2E_" + prefix + "_PLATFORM"),
+			trust:    os.Getenv("E2E_" + prefix + "_CA_FILE"),
+			cert:     os.Getenv("E2E_" + prefix + "_CERT"),
+			key:      os.Getenv("E2E_" + prefix + "_KEY"),
+		}
+		if server.endpoint == "" || server.platform == "" || server.trust == "" || server.cert == "" || server.key == "" {
+			t.Fatalf("E2E_%[1]s_ENDPOINT, E2E_%[1]s_PLATFORM, E2E_%[1]s_CA_FILE, E2E_%[1]s_CERT and E2E_%[1]s_KEY "+
+				"name what scripts/e2e-server.sh started", prefix)
+		}
+		return server
 	}
-	authority := os.Getenv("E2E_CA_FILE")
-	if server.https == "" || server.grpcs == "" || server.resource == "" || authority == "" ||
-		os.Getenv(EnvPlatformEndpoint) == "" || os.Getenv(EnvCredentialCert) == "" {
-		t.Fatal("E2E_HTTPS, E2E_GRPCS, E2E_RESOURCE, E2E_CA_FILE, PERMGUARD_PLATFORM_ENDPOINT and " +
-			"PERMGUARD_CREDENTIAL_CERT name what scripts/e2e-server.sh started")
+	resource = os.Getenv("E2E_RESOURCE")
+	if resource == "" {
+		t.Fatal("E2E_RESOURCE names the Data Plane scripts/e2e-server.sh started")
 	}
-	server.trust = authority
-	return server
+	return resource, of("TLS"), of("MTLS")
+}
+
+// The credential the environment names, as an application reads it, and the Platform Plane where
+// the SDK finds the Authority Plane: the server's.
+func credentialOf(t *testing.T, server e2eServer) Credential {
+	t.Helper()
+	t.Setenv(EnvPlatformEndpoint, server.platform)
+	t.Setenv(EnvCredentialCert, server.cert)
+	t.Setenv(EnvCredentialKey, server.key)
+	credential, err := CredentialFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return credential
 }
 
 func ask(id string) *EvaluateRequest {
@@ -56,15 +76,11 @@ func ask(id string) *EvaluateRequest {
 // evidence, a deny, a batch, a refusal, a signed response, and the discovery document; a call
 // without a credential is refused.
 func TestAgainstARealDataPlane(t *testing.T) {
-	server := e2eEnvironment(t)
-	for name, endpoint := range map[string]string{"HTTP, TLS and DPoP": server.https, "gRPC, mutual TLS": server.grpcs} {
+	resource, tls, mtls := e2eEnvironment(t)
+	for name, server := range map[string]e2eServer{"HTTP, TLS and DPoP": tls, "gRPC, mutual TLS": mtls} {
 		t.Run(name, func(t *testing.T) {
-			credential, err := CredentialFromEnv()
-			if err != nil {
-				t.Fatal(err)
-			}
-			client, err := NewClient(endpoint, WithCAFile(server.trust), WithResource(server.resource),
-				WithCredential(credential), WithExpectIdentifier())
+			client, err := NewClient(server.endpoint, WithCAFile(server.trust), WithResource(resource),
+				WithCredential(credentialOf(t, server)), WithExpectIdentifier())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -140,7 +156,7 @@ func TestAgainstARealDataPlane(t *testing.T) {
 
 	// Without a credential, the TLS listener refuses the decision; the mutual TLS listener refuses
 	// the connection, which shows no certificate.
-	anonymous, err := NewClient(server.https, WithCAFile(server.trust))
+	anonymous, err := NewClient(tls.endpoint, WithCAFile(tls.trust))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,12 +168,9 @@ func TestAgainstARealDataPlane(t *testing.T) {
 	}
 
 	// A data plane is proved by its identifier: another resource is refused at the handshake.
-	credential, err := CredentialFromEnv()
-	if err != nil {
-		t.Fatal(err)
-	}
-	other, err := NewClient(server.https, WithCAFile(server.trust),
-		WithResource("permguard://localhost/global/local/data-plane/other"), WithCredential(credential), WithExpectIdentifier())
+	other, err := NewClient(tls.endpoint, WithCAFile(tls.trust),
+		WithResource("permguard://localhost/global/local/data-plane/other"), WithCredential(credentialOf(t, tls)),
+		WithExpectIdentifier())
 	if err != nil {
 		t.Fatal(err)
 	}

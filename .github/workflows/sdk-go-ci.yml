@@ -53,12 +53,12 @@ jobs:
       - uses: arduino/setup-protoc@v3
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: The pinned build, serving a ledger, its planes over TLS
+      - name: The pinned build, twice, its Planes over TLS and over mutual TLS, each serving a ledger
         run: echo "E2E_DIR=$(bash scripts/e2e-server.sh "$RUNNER_TEMP/permguard")" >> "$GITHUB_ENV"
       - name: Permit, deny, batch and refusals over HTTP and gRPC, with a certificate
         run: |
           source "$E2E_DIR/e2e.env"
           go test -count=1 -tags e2e -run TestAgainstARealDataPlane -v ./...
-      - name: The server's log
+      - name: The servers' logs
         if: failure()
-        run: tail -100 "$RUNNER_TEMP/permguard/server.log"
+        run: tail -100 "$RUNNER_TEMP"/permguard/*/server.log

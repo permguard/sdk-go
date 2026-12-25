@@ -350,8 +350,8 @@ make lint
 
 `proto/v1/pdp.proto` is the canonical contract of the Permguard build `PERMGUARD_CONTRACT` names, with the Go package option added; `bash scripts/check-contract.sh proto/v1/pdp.proto` checks it, and `bash scripts/check-vectors.sh` checks the copies in `testdata/contracts`.
 A change to the contract regenerates the Go bindings and passes both the HTTP and the gRPC contract tests.
-`bash scripts/e2e-server.sh` starts that build, its Control and Data Planes over TLS, with a ledger and an application's certificate the end-to-end tests use, and writes their variables to `e2e.env` in the directory it prints: `source <directory>/e2e.env && go test -tags e2e ./...`.
-It takes the binaries from `E2E_PERMGUARD_BIN` when set, else the release or the commit it names; `E2E_PORT_OFFSET` moves its ports when another server holds them.
+`bash scripts/e2e-server.sh` starts that build twice, from its `config.local-tls.yml` and its `config.local-mtls.yml`, each with a ledger and an application's certificate the end-to-end tests use, and writes their variables to `e2e.env` in the directory it prints: `source <directory>/e2e.env && go test -tags e2e ./...`.
+It takes the binaries from `E2E_PERMGUARD_BIN` when set, else the release or the commit it names; `E2E_PORT_OFFSET` moves its ports when another server holds them, the mutual-TLS server's 200 above, and `bash scripts/e2e-server.sh stop <directory>` stops both.
 
 ## License
 
