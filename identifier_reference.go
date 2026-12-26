@@ -64,13 +64,27 @@ func (r Reference) String() string {
 
 // NewReference writes the reference to `tenant` of `plane`, its zone and the zone's ledger and ref
 // when given, in the native form, refusing what the canonical form refuses: a zone on a Plane that
-// holds none, a ledger on a Data Plane, a zone or a ledger that is no catalog name or id.
+// holds none, a ledger on a Data Plane, a zone or a ledger that is no catalog name or id. Each part
+// reads back as given: a part that would be read as another, such as a zone `delivery/ledgers/main`
+// or a ledger `main@v1`, is refused, `catalog_name` for a zone or a ledger and `ref_name` for a ref,
+// the reasons ParseReference gives a part that is not one.
 func NewReference(plane PermguardID, tenant Tenant, zone, ledger, ref string) (Reference, error) {
 	text := Reference{plane: plane, tenant: tenant, zone: zone, ledger: ledger, ref: ref}.String()
 	if tenant.IsZero() && plane.text != "" {
 		return Reference{}, parseError(ExpectedReference, text, ReasonTenant)
 	}
-	return ParseReference(text)
+	reference, err := ParseReference(text)
+	if err != nil {
+		return Reference{}, err
+	}
+	// A part holding `/` or `@` could be read as another part: each part is read back as given.
+	switch {
+	case reference.zone != zone || reference.ledger != ledger:
+		return Reference{}, parseError(ExpectedReference, text, ReasonCatalogName)
+	case reference.ref != ref:
+		return Reference{}, parseError(ExpectedReference, text, ReasonRefName)
+	}
+	return reference, nil
 }
 
 // ParseReference reads a reference in its canonical form: a profile other than `native`, or none

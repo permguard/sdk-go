@@ -554,6 +554,53 @@ func TestEveryGeneratedUUIDv7IsANameKeptAsWritten(t *testing.T) {
 	}
 }
 
+// WP-11: every accepted reference is built again from its vector's parts, so no valid reference is
+// refused; a part that would read back as another part is refused `invalid_argument`,
+// `catalog_name` for a zone or a ledger and `ref_name` for a ref, never read as the part it names.
+func TestAReferenceIsBuiltFromItsPartsAndNoPartCarriesAnother(t *testing.T) {
+	var vectors identifierVectors
+	readContract(t, "identifiers.json", &vectors)
+	if len(vectors.References.Accepted) == 0 {
+		t.Fatal("references.accepted holds no vectors")
+	}
+	for _, vector := range vectors.References.Accepted {
+		plane, err := ParsePermguardID(vector.Identifier)
+		if err != nil {
+			t.Fatalf("%q: %v", vector.Identifier, err)
+		}
+		tenant, err := ParseTenant(vector.Tenant)
+		if err != nil {
+			t.Fatalf("%q: %v", vector.Tenant, err)
+		}
+		built, err := NewReference(plane, tenant, orEmpty(vector.Zone), orEmpty(vector.Ledger), orEmpty(vector.Ref))
+		if err != nil || built.String() != vector.Text {
+			t.Errorf("%q is built %q (%v)", vector.Text, built, err)
+		}
+	}
+	billing, err := ParsePermguardID("permguard://acme.com/global/eu-west-1/platform/control-plane/billing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, refusal := range []struct {
+		why               string
+		zone, ledger, ref string
+		reason            ParseReason
+	}{
+		{"a zone that names a ledger", "delivery/ledgers/x", "", "", ReasonCatalogName},
+		{"a zone that names a ledger of a valid name", "delivery/ledgers/release-pipeline", "", "", ReasonCatalogName},
+		{"a ledger that names a ref", "delivery", "x@main", "", ReasonCatalogName},
+		{"a ledger of a valid name that names a ref", "delivery", "release-pipeline@main", "", ReasonCatalogName},
+		{"a ref carrying a trailing `/`", "delivery", "release-pipeline", "main/", ReasonRefName},
+	} {
+		built, err := NewReference(billing, TenantPlatform, refusal.zone, refusal.ledger, refusal.ref)
+		refusedWith(t, refusal.why, err, CodeInvalidArgument)
+		var refused *ParseError
+		if !errors.As(err, &refused) || refused.Reason != refusal.reason || refused.Expected != ExpectedReference {
+			t.Errorf("%s: want %s as %s, got %q (%v)", refusal.why, refusal.reason, ExpectedReference, built, err)
+		}
+	}
+}
+
 type selectorVectors struct {
 	Resources struct {
 		Accepted []struct {

@@ -352,6 +352,7 @@ Their zero value is no part at all: every constructor refuses it, for the reason
 Each reads and writes its text with `String`, `MarshalText` and `UnmarshalText`, which refuses what its parser refuses.
 `NewPermguardIDPrefixForScope`, `…ForTenant`, `…ForInstances`, `…ForPool` and `…ForPoolObjects` build a prefix from the scope and the same typed parts, so a prefix is never written by hand; `NewPermguardIDPrefixForInstances` refuses a singleton's kind, below which nothing lies, `covers_nothing`, and a kind only `platform` has under an Account ID, `platform_kind`.
 A prefix's `Region`, `Tenant`, `Kind`, `Pool` and `ObjectKind` are the zero value where it stops before them.
+`NewReference` reads each part back as given, or refuses it: a zone `delivery/ledgers/main` or a ledger `main@v1` is refused `catalog_name`, never read as a zone and a ledger, or a ledger and a ref.
 
 A refused identifier, prefix, reference, name or SPIFFE ID is a `*permguard.ParseError` whose `Reason` is the token of Permguard's shared vectors, such as `no_tenant` for the form before Permguard IDs; `errors.As` finds the `*permguard.Refusal` it is, `invalid_argument` of class `validation`.
 The client never makes a name: the server that creates a resource does.
