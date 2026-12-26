@@ -10,32 +10,73 @@ import (
 
 // The parts of a Permguard ID, each read in its one canonical spelling and never normalised.
 
-// Kind is what a resource is: always the fifth segment of its identifier, after the tenant.
-type Kind string
+// Kind is what a resource is: always the fifth segment of its identifier, after the tenant. A Kind
+// is one of the kinds below, or read by ParseKind, and holds no other value; its zero value is no
+// kind, refused by every constructor.
+type Kind struct{ text string }
 
 // The kinds of the grammar: a singleton, never named, or an instance, always named.
-const (
-	KindPlatformPlane  Kind = "platform-plane"
-	KindAuthorityPlane Kind = "authority-plane"
-	KindAuditPlane     Kind = "audit-plane"
-	KindInventoryPlane Kind = "inventory-plane"
-	KindControlPlane   Kind = "control-plane"
-	KindDataPlane      Kind = "data-plane"
-	KindHost           Kind = "host"
+var (
+	KindPlatformPlane  = Kind{"platform-plane"}
+	KindAuthorityPlane = Kind{"authority-plane"}
+	KindAuditPlane     = Kind{"audit-plane"}
+	KindInventoryPlane = Kind{"inventory-plane"}
+	KindControlPlane   = Kind{"control-plane"}
+	KindDataPlane      = Kind{"data-plane"}
+	KindHost           = Kind{"host"}
 	// KindIdentityPool is a tenant's identity pool: its name is the pool, and below it its
 	// objects, each an ObjectKind with its id. A namespace, never a caller.
-	KindIdentityPool Kind = "identity-pool"
+	KindIdentityPool = Kind{"identity-pool"}
 	// KindTenantPlane is Enterprise's Tenant Plane: Community runs none.
-	KindTenantPlane Kind = "tenant-plane"
+	KindTenantPlane = Kind{"tenant-plane"}
 	// KindInfrastructureHost is an unfederated Host: named by its host_id, as a Host is, and
 	// admitted nowhere a Host is.
-	KindInfrastructureHost Kind = "infrastructure-host"
+	KindInfrastructureHost = Kind{"infrastructure-host"}
 )
 
 // kinds are the kinds of the grammar, in the order of the vectors.
 var kinds = []Kind{
 	KindPlatformPlane, KindAuthorityPlane, KindAuditPlane, KindInventoryPlane, KindControlPlane,
 	KindDataPlane, KindHost, KindIdentityPool, KindTenantPlane, KindInfrastructureHost,
+}
+
+// ParseKind reads a kind of the grammar, Enterprise's included, refused `invalid_argument`
+// otherwise.
+func ParseKind(text string) (Kind, error) {
+	kind, ok := kindNamed(text)
+	if !ok {
+		return Kind{}, parseError(ExpectedKind, text, ReasonKind)
+	}
+	return kind, nil
+}
+
+// kindNamed is the kind `text` spells, if any.
+func kindNamed(text string) (Kind, bool) {
+	for _, kind := range kinds {
+		if kind.text == text {
+			return kind, true
+		}
+	}
+	return Kind{}, false
+}
+
+// String writes the kind; empty for the zero value.
+func (k Kind) String() string { return k.text }
+
+// IsZero says whether the kind is the zero value, no kind.
+func (k Kind) IsZero() bool { return k.text == "" }
+
+// MarshalText writes the kind.
+func (k Kind) MarshalText() ([]byte, error) { return []byte(k.text), nil }
+
+// UnmarshalText reads a kind as ParseKind does.
+func (k *Kind) UnmarshalText(text []byte) error {
+	kind, err := ParseKind(string(text))
+	if err != nil {
+		return err
+	}
+	*k = kind
+	return nil
 }
 
 // Naming says whether the identifier of a kind takes a name: there is no third rule.
@@ -47,16 +88,6 @@ const (
 	// NamingNever is a singleton: one per partition, never named.
 	NamingNever
 )
-
-// IsKnown says whether the kind is one of the grammar.
-func (k Kind) IsKnown() bool {
-	for _, kind := range kinds {
-		if k == kind {
-			return true
-		}
-	}
-	return false
-}
 
 // Naming says whether the kind's identifier takes a name.
 func (k Kind) Naming() Naming {
@@ -100,28 +131,30 @@ func (k Kind) namedByHostID() bool { return k == KindHost || k == KindInfrastruc
 
 // ObjectKind is what an identity pool holds, the seventh segment, only after
 // `identity-pool/{pool}/`. Every object kind of the grammar is read, Enterprise's included;
-// Community serves `identity`, `workload`, `application` and `identity-source`.
-type ObjectKind string
+// Community serves `identity`, `workload`, `application` and `identity-source`. An ObjectKind is
+// one of the object kinds below, or read by ParseObjectKind, and holds no other value; its zero
+// value is no object kind, refused by every constructor.
+type ObjectKind struct{ text string }
 
 // The object kinds of the grammar, Community's first.
-const (
+var (
 	// ObjectKindIdentity is a person.
-	ObjectKindIdentity ObjectKind = "identity"
+	ObjectKindIdentity = ObjectKind{"identity"}
 	// ObjectKindWorkload is automation that no person runs: a script, a pipeline, an SDK unattended.
-	ObjectKindWorkload ObjectKind = "workload"
+	ObjectKindWorkload = ObjectKind{"workload"}
 	// ObjectKindApplication is an application calling Planes through an SDK.
-	ObjectKindApplication ObjectKind = "application"
+	ObjectKindApplication = ObjectKind{"application"}
 	// ObjectKindIdentitySource is an Identity Source: what authenticates, never a caller.
-	ObjectKindIdentitySource ObjectKind = "identity-source"
-	ObjectKindGroup          ObjectKind = "group"
-	ObjectKindRole           ObjectKind = "role"
-	ObjectKindPermission     ObjectKind = "permission"
-	ObjectKindServiceCatalog ObjectKind = "service-catalog"
-	ObjectKindAIGateway      ObjectKind = "ai-gateway"
-	ObjectKindModel          ObjectKind = "model"
-	ObjectKindMCPGateway     ObjectKind = "mcp-gateway"
-	ObjectKindMCPServer      ObjectKind = "mcp-server"
-	ObjectKindTool           ObjectKind = "tool"
+	ObjectKindIdentitySource = ObjectKind{"identity-source"}
+	ObjectKindGroup          = ObjectKind{"group"}
+	ObjectKindRole           = ObjectKind{"role"}
+	ObjectKindPermission     = ObjectKind{"permission"}
+	ObjectKindServiceCatalog = ObjectKind{"service-catalog"}
+	ObjectKindAIGateway      = ObjectKind{"ai-gateway"}
+	ObjectKindModel          = ObjectKind{"model"}
+	ObjectKindMCPGateway     = ObjectKind{"mcp-gateway"}
+	ObjectKindMCPServer      = ObjectKind{"mcp-server"}
+	ObjectKindTool           = ObjectKind{"tool"}
 )
 
 // objectKinds are the object kinds of the grammar, in the order of the vectors.
@@ -131,14 +164,43 @@ var objectKinds = []ObjectKind{
 	ObjectKindModel, ObjectKindMCPGateway, ObjectKindMCPServer, ObjectKindTool,
 }
 
-// IsKnown says whether the object kind is one of the grammar.
-func (k ObjectKind) IsKnown() bool {
+// ParseObjectKind reads an object kind of the grammar, Enterprise's included, refused
+// `invalid_argument` otherwise.
+func ParseObjectKind(text string) (ObjectKind, error) {
+	kind, ok := objectKindNamed(text)
+	if !ok {
+		return ObjectKind{}, parseError(ExpectedObjectKind, text, ReasonObjectKind)
+	}
+	return kind, nil
+}
+
+// objectKindNamed is the object kind `text` spells, if any.
+func objectKindNamed(text string) (ObjectKind, bool) {
 	for _, kind := range objectKinds {
-		if k == kind {
-			return true
+		if kind.text == text {
+			return kind, true
 		}
 	}
-	return false
+	return ObjectKind{}, false
+}
+
+// String writes the object kind; empty for the zero value.
+func (k ObjectKind) String() string { return k.text }
+
+// IsZero says whether the object kind is the zero value, no object kind.
+func (k ObjectKind) IsZero() bool { return k.text == "" }
+
+// MarshalText writes the object kind.
+func (k ObjectKind) MarshalText() ([]byte, error) { return []byte(k.text), nil }
+
+// UnmarshalText reads an object kind as ParseObjectKind does.
+func (k *ObjectKind) UnmarshalText(text []byte) error {
+	kind, err := ParseObjectKind(string(text))
+	if err != nil {
+		return err
+	}
+	*k = kind
+	return nil
 }
 
 // IsServedByCommunity says whether Community serves objects of this kind.
@@ -153,46 +215,93 @@ func (k ObjectKind) IsPrincipal() bool { return k == ObjectKindIdentity || k == 
 
 // Tenant is who a resource is of: always the fourth segment of a Permguard ID, the value after
 // `tenants/` in a reference and after `tenant/` in a selector. `platform` is the installation's own
-// tenant; any other is an Account ID, exactly 16 decimal digits, the first not `0`.
-type Tenant string
+// tenant; any other is an Account ID, exactly 16 decimal digits, the first not `0`. A Tenant is
+// TenantPlatform or read by ParseTenant, and holds no other value; its zero value is no tenant,
+// refused by every constructor.
+type Tenant struct{ text string }
 
 // TenantPlatform is the installation's own tenant, and Community's only one.
-const TenantPlatform Tenant = "platform"
+var TenantPlatform = Tenant{"platform"}
 
 var accountIDPattern = regexp.MustCompile(`^[1-9][0-9]{15}$`)
 
 // ParseTenant reads a tenant in its canonical form, `platform` or an Account ID, refused
 // `invalid_argument` otherwise. Whether it exists is the Authority Plane's tenant directory's.
 func ParseTenant(text string) (Tenant, error) {
-	if !Tenant(text).IsValid() {
-		return "", parseError(ExpectedTenant, text, ReasonTenant)
+	tenant, ok := tenantNamed(text)
+	if !ok {
+		return Tenant{}, parseError(ExpectedTenant, text, ReasonTenant)
 	}
-	return Tenant(text), nil
+	return tenant, nil
 }
 
-// IsValid says whether the tenant is `platform` or an Account ID.
-func (t Tenant) IsValid() bool { return t == TenantPlatform || t.IsAccountID() }
+// tenantNamed is the tenant `text` spells, if any.
+func tenantNamed(text string) (Tenant, bool) {
+	if text != TenantPlatform.text && !accountIDPattern.MatchString(text) {
+		return Tenant{}, false
+	}
+	return Tenant{text}, true
+}
 
 // IsAccountID says whether the tenant is an Account ID.
-func (t Tenant) IsAccountID() bool { return accountIDPattern.MatchString(string(t)) }
+func (t Tenant) IsAccountID() bool { return accountIDPattern.MatchString(t.text) }
+
+// String writes the tenant; empty for the zero value.
+func (t Tenant) String() string { return t.text }
+
+// IsZero says whether the tenant is the zero value, no tenant.
+func (t Tenant) IsZero() bool { return t.text == "" }
+
+// MarshalText writes the tenant.
+func (t Tenant) MarshalText() ([]byte, error) { return []byte(t.text), nil }
+
+// UnmarshalText reads a tenant as ParseTenant does.
+func (t *Tenant) UnmarshalText(text []byte) error {
+	tenant, err := ParseTenant(string(text))
+	if err != nil {
+		return err
+	}
+	*t = tenant
+	return nil
+}
 
 // Name is a `{name}`, a `{pool}` or an `{id}`: a UUID v7 in its one spelling, lower-case, version
 // 7, the RFC variant, what a server generates when nobody names the resource; or a chosen name,
 // `[a-z0-9]`, then `[a-z0-9-]`, 1 to 63 characters, ending with a letter or a digit, never shaped
 // as a UUID. `tenants` is never a name. A client never makes one: the server that creates the
-// resource does.
-type Name string
+// resource does. A Name is read by ParseName and holds no other value; its zero value is no name,
+// refused by every constructor.
+type Name struct{ text string }
 
 // ParseName reads a name in its one spelling, refused `invalid_argument` otherwise.
 func ParseName(text string) (Name, error) {
 	if reason := checkName(text); reason != "" {
-		return "", parseError(ExpectedName, text, reason)
+		return Name{}, parseError(ExpectedName, text, reason)
 	}
-	return Name(text), nil
+	return Name{text}, nil
 }
 
 // IsUUID says whether the name is a UUID v7, rather than a chosen name.
-func (n Name) IsUUID() bool { return uuidShaped(string(n)) }
+func (n Name) IsUUID() bool { return uuidShaped(n.text) }
+
+// String writes the name; empty for the zero value.
+func (n Name) String() string { return n.text }
+
+// IsZero says whether the name is the zero value, no name.
+func (n Name) IsZero() bool { return n.text == "" }
+
+// MarshalText writes the name.
+func (n Name) MarshalText() ([]byte, error) { return []byte(n.text), nil }
+
+// UnmarshalText reads a name as ParseName does.
+func (n *Name) UnmarshalText(text []byte) error {
+	name, err := ParseName(string(text))
+	if err != nil {
+		return err
+	}
+	*n = name
+	return nil
+}
 
 // checkName says why `text` is no name, or nothing when it is one.
 func checkName(text string) ParseReason {

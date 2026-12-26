@@ -196,7 +196,7 @@ func decodePlatform(payload []byte) (*authorityPlane, string) {
 		named = *document.Authority.Identifier
 	}
 	identifier, err := ParsePermguardID(named)
-	if err != nil || identifier.Kind() != KindAuthorityPlane || identifier.Name() != "" ||
+	if err != nil || identifier.Kind() != KindAuthorityPlane || !identifier.Name().IsZero() ||
 		identifier.Org() != *document.Org || identifier.Partition() != *document.Partition {
 		return nil, fmt.Sprintf("the Authority Plane's `identifier` `%s` is no `%s` of %s/%s", named,
 			KindAuthorityPlane, *document.Org, *document.Partition)

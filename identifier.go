@@ -66,7 +66,7 @@ func (i PermguardID) Name() Name { return i.name }
 // Pool is the pool, only under `identity-pool`; empty otherwise.
 func (i PermguardID) Pool() Name {
 	if i.kind != KindIdentityPool {
-		return ""
+		return Name{}
 	}
 	return i.name
 }
@@ -80,10 +80,10 @@ func (i PermguardID) ObjectID() Name { return i.objectID }
 // Parent is the identifier this one lies below: a pool object's pool. A Plane, a Host and a pool
 // lie below none, and answer false.
 func (i PermguardID) Parent() (PermguardID, bool) {
-	if i.objectKind == "" {
+	if i.objectKind.IsZero() {
 		return PermguardID{}, false
 	}
-	return writeIdentifier(i.scope, i.tenant, KindIdentityPool, i.name, "", ""), true
+	return writeIdentifier(i.scope, i.tenant, KindIdentityPool, i.name, ObjectKind{}, Name{}), true
 }
 
 // String writes the identifier in its canonical form.
@@ -145,53 +145,55 @@ func ParseSPIFFEID(text string) (PermguardID, error) {
 // NewSingleton is the Platform, Authority or Tenant Plane of `scope`, the tenant `platform`'s,
 // refused for a kind that is an instance.
 func NewSingleton(scope Scope, kind Kind) (PermguardID, error) {
-	return construct(scope, TenantPlatform, kind, "", "", "")
+	return construct(scope, TenantPlatform, kind, Name{}, ObjectKind{}, Name{}, "")
 }
 
 // NewInstance is a Control, Data, Audit or Inventory Plane, a Host or an identity pool of `tenant`,
 // named `name`; refused for a singleton, for a kind only `platform` has under an Account ID, and
 // for a Host's name that is not a UUID v7.
 func NewInstance(scope Scope, tenant Tenant, kind Kind, name Name) (PermguardID, error) {
-	return construct(scope, tenant, kind, name, "", "")
+	missing := ReasonNameRequired
+	if kind == KindIdentityPool {
+		missing = ReasonPoolRequired
+	}
+	return construct(scope, tenant, kind, name, ObjectKind{}, Name{}, missing)
 }
 
-// NewIdentityPool is the identity pool `pool` of `tenant`.
+// NewIdentityPool is the identity pool `pool` of `tenant`: every tenant has pools.
 func NewIdentityPool(scope Scope, tenant Tenant, pool Name) (PermguardID, error) {
-	return construct(scope, tenant, KindIdentityPool, pool, "", "")
+	return construct(scope, tenant, KindIdentityPool, pool, ObjectKind{}, Name{}, ReasonPoolRequired)
 }
 
 // NewPoolObject is the object `id` of kind `objectKind` in the pool `pool` of `tenant`. Every pool
 // holds every object kind of the grammar; which kinds a product serves is the product's.
 func NewPoolObject(scope Scope, tenant Tenant, pool Name, objectKind ObjectKind, id Name) (PermguardID, error) {
-	return construct(scope, tenant, KindIdentityPool, pool, objectKind, id)
+	if objectKind.IsZero() || id.IsZero() {
+		reason := ReasonObjectKind
+		if !objectKind.IsZero() {
+			reason = ReasonObjectIDRequired
+		}
+		text := writeIdentifier(scope, tenant, KindIdentityPool, pool, objectKind, id).text
+		return PermguardID{}, parseError(ExpectedIdentifier, text, reason)
+	}
+	return construct(scope, tenant, KindIdentityPool, pool, objectKind, id, ReasonPoolRequired)
 }
 
-// construct checks each part on its own, then the rules of the grammar over them: the same checks
-// the parser runs, on the text the parts write.
-func construct(scope Scope, tenant Tenant, kind Kind, name Name, objectKind ObjectKind, id Name) (PermguardID, error) {
-	parts := []string{scope.String(), string(tenant), string(kind)}
-	for _, part := range []string{string(name), string(objectKind), string(id)} {
-		if part != "" {
-			parts = append(parts, part)
-		}
-	}
-	text := strings.Join(parts, "/")
+// construct refuses a part left at its zero value, which every typed part can be, for the reason
+// the parser gives the part's absence (`missing` for the name), then runs the parser on the text
+// the parts write: every other part was read by its own parser, so the rules of the grammar over
+// them are what is left to check.
+func construct(scope Scope, tenant Tenant, kind Kind, name Name, objectKind ObjectKind, id Name, missing ParseReason) (PermguardID, error) {
+	text := writeIdentifier(scope, tenant, kind, name, objectKind, id).text
 	reason := ParseReason("")
 	switch {
 	case scope.org == "":
 		reason = ReasonOrg
-	case !tenant.IsValid():
+	case tenant.IsZero():
 		reason = ReasonTenant
-	case !kind.IsKnown():
+	case kind.IsZero():
 		reason = ReasonKind
-	case objectKind != "" && !objectKind.IsKnown():
-		reason = ReasonObjectKind
-	default:
-		for _, part := range []Name{name, id} {
-			if part != "" && reason == "" {
-				reason = checkName(string(part))
-			}
-		}
+	case name.IsZero() && missing != "":
+		reason = missing
 	}
 	if reason != "" {
 		return PermguardID{}, parseError(ExpectedIdentifier, text, reason)
@@ -240,23 +242,23 @@ func splitSegments(path string) ([]string, ParseReason) {
 // tenantOf reads the fourth segment. A kind there, or the kind `application` of before, is the form
 // before Permguard IDs, refused for that.
 func tenantOf(text string) (Tenant, ParseReason) {
-	if Tenant(text).IsValid() {
-		return Tenant(text), ""
+	if tenant, ok := tenantNamed(text); ok {
+		return tenant, ""
 	}
-	if Kind(text).IsKnown() || text == kindBefore {
-		return "", ReasonNoTenant
+	if _, isKind := kindNamed(text); isKind || text == kindBefore {
+		return Tenant{}, ReasonNoTenant
 	}
-	return "", ReasonTenant
+	return Tenant{}, ReasonTenant
 }
 
 // kindOf reads the fifth segment: a kind, of `tenant` when the kind is only ever `platform`'s.
 func kindOf(text string, tenant Tenant) (Kind, ParseReason) {
-	kind := Kind(text)
-	if !kind.IsKnown() {
-		return "", ReasonKind
+	kind, ok := kindNamed(text)
+	if !ok {
+		return Kind{}, ReasonKind
 	}
 	if kind.PlatformOnly() && tenant != TenantPlatform {
-		return "", ReasonPlatformKind
+		return Kind{}, ReasonPlatformKind
 	}
 	return kind, ""
 }
@@ -294,19 +296,19 @@ func identifierOf(org string, segments []string) (PermguardID, ParseReason) {
 	case len(tail) > 0 && kind.Naming() == NamingNever:
 		return PermguardID{}, ReasonNameRefused
 	case len(tail) == 0:
-		return writeIdentifier(scope, tenant, kind, "", "", ""), ""
+		return writeIdentifier(scope, tenant, kind, Name{}, ObjectKind{}, Name{}), ""
 	case len(tail) == 1 && kind.namedByHostID():
 		// A Host's name is its host_id: refused as that, whatever else is wrong with it.
 		if checkName(tail[0]) != "" || !uuidShaped(tail[0]) {
 			return PermguardID{}, ReasonHostName
 		}
-		return writeIdentifier(scope, tenant, kind, Name(tail[0]), "", ""), ""
+		return writeIdentifier(scope, tenant, kind, Name{tail[0]}, ObjectKind{}, Name{}), ""
 	case len(tail) == 1:
 		if reason := checkName(tail[0]); reason != "" {
 			return PermguardID{}, reason
 		}
-		return writeIdentifier(scope, tenant, kind, Name(tail[0]), "", ""), ""
-	case ObjectKind(tail[1]).IsKnown():
+		return writeIdentifier(scope, tenant, kind, Name{tail[0]}, ObjectKind{}, Name{}), ""
+	case isObjectKind(tail[1]):
 		return PermguardID{}, ReasonObjectOutsidePool
 	default:
 		return PermguardID{}, ReasonShape
@@ -322,9 +324,9 @@ func poolOf(scope Scope, tenant Tenant, tail []string) (PermguardID, ParseReason
 		if reason := checkName(tail[0]); reason != "" {
 			return PermguardID{}, reason
 		}
-		return writeIdentifier(scope, tenant, KindIdentityPool, Name(tail[0]), "", ""), ""
+		return writeIdentifier(scope, tenant, KindIdentityPool, Name{tail[0]}, ObjectKind{}, Name{}), ""
 	case 2:
-		if ObjectKind(tail[1]).IsKnown() {
+		if isObjectKind(tail[1]) {
 			return PermguardID{}, ReasonObjectIDRequired
 		}
 		return PermguardID{}, ReasonObjectKind
@@ -332,27 +334,33 @@ func poolOf(scope Scope, tenant Tenant, tail []string) (PermguardID, ParseReason
 		if reason := checkName(tail[0]); reason != "" {
 			return PermguardID{}, reason
 		}
-		if !ObjectKind(tail[1]).IsKnown() {
+		objectKind, ok := objectKindNamed(tail[1])
+		if !ok {
 			return PermguardID{}, ReasonObjectKind
 		}
 		if reason := checkName(tail[2]); reason != "" {
 			return PermguardID{}, reason
 		}
-		return writeIdentifier(scope, tenant, KindIdentityPool, Name(tail[0]), ObjectKind(tail[1]), Name(tail[2])), ""
+		return writeIdentifier(scope, tenant, KindIdentityPool, Name{tail[0]}, objectKind, Name{tail[2]}), ""
 	default:
 		return PermguardID{}, ReasonShape
 	}
 }
 
+// isObjectKind says whether `text` is an object kind of the grammar.
+func isObjectKind(text string) bool {
+	_, ok := objectKindNamed(text)
+	return ok
+}
+
 // writeIdentifier is the identifier of parts that hold the rules of the grammar, with its
-// canonical text.
+// canonical text; a part left at its zero value is left out of the text.
 func writeIdentifier(scope Scope, tenant Tenant, kind Kind, name Name, objectKind ObjectKind, id Name) PermguardID {
-	text := scope.String() + "/" + string(tenant) + "/" + string(kind)
-	if name != "" {
-		text += "/" + string(name)
-	}
-	if objectKind != "" {
-		text += "/" + string(objectKind) + "/" + string(id)
+	text := scope.String()
+	for _, part := range []string{tenant.text, kind.text, name.text, objectKind.text, id.text} {
+		if part != "" {
+			text += "/" + part
+		}
 	}
 	return PermguardID{text: text, scope: scope, tenant: tenant, kind: kind, name: name, objectKind: objectKind, objectID: id}
 }
@@ -380,8 +388,8 @@ func parseLeading(text string, expected Expected) (PermguardID, string, error) {
 	if _, reason := tenantOf(all[2]); reason != "" {
 		return refused(reason)
 	}
-	kind := Kind(all[3])
-	if !kind.IsKnown() {
+	kind, ok := kindNamed(all[3])
+	if !ok {
 		return refused(ReasonKind)
 	}
 	length := 5

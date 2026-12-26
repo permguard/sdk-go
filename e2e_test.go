@@ -128,7 +128,7 @@ func TestAgainstARealDataPlane(t *testing.T) {
 			// another tenant, an Account ID, holds no such zone, so the request is refused, never
 			// decided.
 			named := ask("alice")
-			named.Tenant = string(TenantPlatform)
+			named.Tenant = TenantPlatform.String()
 			permit, err = client.Evaluate(ctx, named)
 			if err != nil || !permit.Decision {
 				t.Fatalf("alice reads, the tenant named: %+v %v", permit, err)

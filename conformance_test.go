@@ -104,6 +104,20 @@ type identifierVectors struct {
 		Accepted []constructionVector `json:"accepted"`
 		Refused  []constructionVector `json:"refused"`
 	} `json:"construction"`
+	PrefixConstruction struct {
+		Scope struct {
+			Org       string `json:"org"`
+			Partition string `json:"partition"`
+			Region    string `json:"region"`
+		} `json:"scope"`
+		Accepted []constructionVector `json:"accepted"`
+		Refused  []constructionVector `json:"refused"`
+	} `json:"prefix_construction"`
+	UUIDv7 []struct {
+		UnixMillis uint64 `json:"unix_millis"`
+		Random     string `json:"random"`
+		Text       string `json:"text"`
+	} `json:"uuid_v7"`
 }
 
 type constructionVector struct {
@@ -157,22 +171,34 @@ func TestKindsAndObjectKindsAreTheVectors(t *testing.T) {
 		t.Errorf("the vectors name %d kinds, the SDK %d", len(vectors.Kinds), len(kinds))
 	}
 	for _, vector := range vectors.Kinds {
-		kind := Kind(vector.Kind)
+		kind, err := ParseKind(vector.Kind)
+		if err != nil {
+			t.Errorf("%s: %v", vector.Kind, err)
+			continue
+		}
 		naming := map[string]Naming{"always": NamingAlways, "never": NamingNever}[vector.Naming]
 		port := 0
 		if vector.Port != nil {
 			port = *vector.Port
 		}
-		if !kind.IsKnown() || kind.Naming() != naming || kind.Port() != port || kind.PlatformOnly() != vector.PlatformOnly {
+		if kind.String() != vector.Kind || kind.Naming() != naming || kind.Port() != port || kind.PlatformOnly() != vector.PlatformOnly {
 			t.Errorf("the kind %s reads as %+v", kind, vector)
 		}
 	}
 	all, community := []string{}, []string{}
-	for _, kind := range objectKinds {
-		all = append(all, string(kind))
-		if kind.IsServedByCommunity() {
-			community = append(community, string(kind))
+	for _, name := range vectors.ObjectKinds {
+		kind, err := ParseObjectKind(name)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
 		}
+		all = append(all, kind.String())
+		if kind.IsServedByCommunity() {
+			community = append(community, kind.String())
+		}
+	}
+	if len(objectKinds) != len(vectors.ObjectKinds) {
+		t.Errorf("the vectors name %d object kinds, the SDK %d", len(vectors.ObjectKinds), len(objectKinds))
 	}
 	if !reflect.DeepEqual(all, vectors.ObjectKinds) || !reflect.DeepEqual(community, vectors.CommunityObjectKinds) {
 		t.Errorf("the object kinds are %v, Community's %v", all, community)
@@ -185,7 +211,7 @@ func TestNamesAreReadInTheirTwoForms(t *testing.T) {
 	readContract(t, "identifiers.json", &vectors)
 	for _, vector := range vectors.Names.Accepted {
 		name, err := ParseName(vector.Text)
-		if err != nil || string(name) != vector.Text || name.IsUUID() != vector.UUID {
+		if err != nil || name.String() != vector.Text || name.IsUUID() != vector.UUID {
 			t.Errorf("%q reads as %q, a UUID %t (%v)", vector.Text, name, name.IsUUID(), err)
 		}
 	}
@@ -210,9 +236,9 @@ func TestIdentifierVectorsAreReadAsTheServerReadsThem(t *testing.T) {
 		}
 		parent, _ := identifier.Parent()
 		got := []string{
-			identifier.Org(), identifier.Partition(), identifier.Region(), string(identifier.Tenant()),
-			string(identifier.Kind()), string(identifier.Name()), string(identifier.Pool()),
-			string(identifier.ObjectKind()), string(identifier.ObjectID()), parent.String(),
+			identifier.Org(), identifier.Partition(), identifier.Region(), identifier.Tenant().String(),
+			identifier.Kind().String(), identifier.Name().String(), identifier.Pool().String(),
+			identifier.ObjectKind().String(), identifier.ObjectID().String(), parent.String(),
 			identifier.String(), identifier.SPIFFEID(),
 		}
 		want := []string{
@@ -244,7 +270,7 @@ func TestIdentifierVectorsAreReadAsTheServerReadsThem(t *testing.T) {
 		}
 		// Its parts, read through the typed accessors, are the segments the vector splits.
 		parts := []string{}
-		for _, part := range []string{prefix.Region(), string(prefix.Tenant()), string(prefix.Kind()), string(prefix.Pool()), string(prefix.ObjectKind())} {
+		for _, part := range []string{prefix.Region(), prefix.Tenant().String(), prefix.Kind().String(), prefix.Pool().String(), prefix.ObjectKind().String()} {
 			if part != "" {
 				parts = append(parts, part)
 			}
@@ -275,7 +301,7 @@ func TestIdentifierVectorsAreReadAsTheServerReadsThem(t *testing.T) {
 			t.Errorf("%q: %v", vector.Text, err)
 			continue
 		}
-		got := []string{reference.Plane().String(), string(reference.Tenant()), reference.Zone(), reference.Ledger(), reference.Ref(), reference.String()}
+		got := []string{reference.Plane().String(), reference.Tenant().String(), reference.Zone(), reference.Ledger(), reference.Ref(), reference.String()}
 		want := []string{vector.Identifier, vector.Tenant, orEmpty(vector.Zone), orEmpty(vector.Ledger), orEmpty(vector.Ref), vector.Text}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%q reads as %v, not %v", vector.Text, got, want)
@@ -309,22 +335,85 @@ func TestIdentifierVectorsAreReadAsTheServerReadsThem(t *testing.T) {
 }
 
 // constructed is what the constructor a construction vector names makes of its parts.
-func constructed(scope Scope, vector constructionVector) (PermguardID, error) {
-	tenant := TenantPlatform
-	if vector.Tenant != "" {
-		tenant = Tenant(vector.Tenant)
-	}
+func constructed(t *testing.T, scope Scope, vector constructionVector) (PermguardID, error) {
+	t.Helper()
+	parts := typedParts(t, vector)
 	switch vector.Constructor {
 	case "singleton":
-		return NewSingleton(scope, Kind(vector.Kind))
+		return NewSingleton(scope, parts.kind)
 	case "instance":
-		return NewInstance(scope, tenant, Kind(vector.Kind), Name(vector.Name))
+		return NewInstance(scope, parts.tenant, parts.kind, parts.name)
 	case "identity_pool":
-		return NewIdentityPool(scope, tenant, Name(vector.Pool))
+		return NewIdentityPool(scope, parts.tenant, parts.pool)
 	case "pool_object":
-		return NewPoolObject(scope, tenant, Name(vector.Pool), ObjectKind(vector.ObjectKind), Name(vector.ID))
+		return NewPoolObject(scope, parts.tenant, parts.pool, parts.objectKind, parts.id)
 	default:
 		return PermguardID{}, fmt.Errorf("%s is no constructor", vector.Constructor)
+	}
+}
+
+// typed are a construction vector's parts, each read by its own parser: a part the vector leaves
+// out is its zero value, and the tenant `platform` when the vector names none.
+type typed struct {
+	tenant     Tenant
+	kind       Kind
+	name       Name
+	pool       Name
+	objectKind ObjectKind
+	id         Name
+}
+
+func typedParts(t *testing.T, vector constructionVector) typed {
+	t.Helper()
+	must := func(err error) {
+		if err != nil {
+			t.Fatalf("%+v: %v", vector, err)
+		}
+	}
+	parts := typed{tenant: TenantPlatform}
+	var err error
+	if vector.Tenant != "" {
+		parts.tenant, err = ParseTenant(vector.Tenant)
+		must(err)
+	}
+	if vector.Kind != "" {
+		parts.kind, err = ParseKind(vector.Kind)
+		must(err)
+	}
+	if vector.ObjectKind != "" {
+		parts.objectKind, err = ParseObjectKind(vector.ObjectKind)
+		must(err)
+	}
+	for _, name := range []struct {
+		text string
+		into *Name
+	}{{vector.Name, &parts.name}, {vector.Pool, &parts.pool}, {vector.ID, &parts.id}} {
+		if name.text != "" {
+			*name.into, err = ParseName(name.text)
+			must(err)
+		}
+	}
+	return parts
+}
+
+// constructedPrefix is what the prefix constructor a prefix construction vector names makes of its
+// parts.
+func constructedPrefix(t *testing.T, scope Scope, vector constructionVector) (PermguardIDPrefix, error) {
+	t.Helper()
+	parts := typedParts(t, vector)
+	switch vector.Constructor {
+	case "for_scope":
+		return NewPermguardIDPrefixForScope(scope)
+	case "for_tenant":
+		return NewPermguardIDPrefixForTenant(scope, parts.tenant)
+	case "for_instances":
+		return NewPermguardIDPrefixForInstances(scope, parts.tenant, parts.kind)
+	case "for_pool":
+		return NewPermguardIDPrefixForPool(scope, parts.tenant, parts.pool)
+	case "for_pool_objects":
+		return NewPermguardIDPrefixForPoolObjects(scope, parts.tenant, parts.pool, parts.objectKind)
+	default:
+		return PermguardIDPrefix{}, fmt.Errorf("%s is no prefix constructor", vector.Constructor)
 	}
 }
 
@@ -338,7 +427,7 @@ func TestConstructorsMakeWhatTheParserReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, vector := range vectors.Construction.Accepted {
-		made, err := constructed(scope, vector)
+		made, err := constructed(t, scope, vector)
 		if err != nil || made.String() != vector.Text {
 			t.Errorf("%+v makes %q (%v)", vector, made, err)
 			continue
@@ -348,7 +437,7 @@ func TestConstructorsMakeWhatTheParserReads(t *testing.T) {
 		}
 	}
 	for _, vector := range vectors.Construction.Refused {
-		_, err := constructed(scope, vector)
+		_, err := constructed(t, scope, vector)
 		refusedFor(t, refusedVector{Text: vector.Constructor + " " + vector.Kind, Code: vector.Code, Reason: vector.Reason}, err, ExpectedIdentifier)
 	}
 }
@@ -359,25 +448,109 @@ func TestPrefixesAreBuiltFromTypedParts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	people, err := NewPermguardIDPrefixForPoolObjects(scope, TenantPlatform, "default", ObjectKindIdentity)
+	pool, err := ParseName("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	people, err := NewPermguardIDPrefixForPoolObjects(scope, TenantPlatform, pool, ObjectKindIdentity)
 	if err != nil || people.String() != "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/" {
 		t.Fatalf("people: %q (%v)", people, err)
 	}
-	mario, err := NewPoolObject(scope, TenantPlatform, "default", ObjectKindIdentity, "mario")
-	if err != nil || !people.Covers(mario) {
-		t.Fatalf("mario: %q (%v)", mario, err)
+	if people.Tenant() != TenantPlatform || people.Kind() != KindIdentityPool || people.Pool() != pool ||
+		people.ObjectKind() != ObjectKindIdentity {
+		t.Fatalf("people's parts: %v %v %v %v", people.Tenant(), people.Kind(), people.Pool(), people.ObjectKind())
+	}
+	mario, err := ParseName("mario")
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := NewPoolObject(scope, TenantPlatform, pool, ObjectKindIdentity, mario)
+	if err != nil || !people.Covers(identity) {
+		t.Fatalf("mario: %q (%v)", identity, err)
+	}
+	everyTenant, err := NewPermguardIDPrefixForScope(scope)
+	if err != nil || !everyTenant.Tenant().IsZero() || !everyTenant.Kind().IsZero() || !everyTenant.Pool().IsZero() ||
+		!everyTenant.ObjectKind().IsZero() || everyTenant.Region() != "eu-west-1" {
+		t.Fatalf("a prefix stops before its tenant: %q (%v)", everyTenant, err)
 	}
 	var refused *ParseError
 	if _, err := NewPermguardIDPrefixForInstances(scope, TenantPlatform, KindAuthorityPlane); !errors.As(err, &refused) ||
 		refused.Reason != ReasonCoversNothing {
 		t.Fatalf("below a singleton: %v", err)
 	}
-	// A part that is not one is refused as itself, never read as more segments.
-	if _, err := NewIdentityPool(scope, TenantPlatform, "default/identity/mario"); err == nil {
-		t.Fatal("a pool of three segments is made")
+	// A part that is not one is never made: ParseName refuses it as itself, never read as more
+	// segments, and a part left at its zero value is refused by every constructor.
+	if _, err := ParseName("default/identity/mario"); err == nil {
+		t.Fatal("a pool of three segments is a name")
+	}
+	for name, err := range map[string]error{
+		"no tenant":      second(NewPermguardIDPrefixForTenant(scope, Tenant{})),
+		"no kind":        second(NewPermguardIDPrefixForInstances(scope, TenantPlatform, Kind{})),
+		"no pool":        second(NewPermguardIDPrefixForPool(scope, TenantPlatform, Name{})),
+		"no object kind": second(NewPermguardIDPrefixForPoolObjects(scope, TenantPlatform, pool, ObjectKind{})),
+		"no scope":       second(NewPermguardIDPrefixForScope(Scope{})),
+		"no name":        second(NewInstance(scope, TenantPlatform, KindControlPlane, Name{})),
+		"no pool's name": second(NewIdentityPool(scope, TenantPlatform, Name{})),
+		"no object id":   second(NewPoolObject(scope, TenantPlatform, pool, ObjectKindIdentity, Name{})),
+		"no tenant's id": second(NewInstance(scope, Tenant{}, KindControlPlane, mario)),
+		"no reference's": second(NewReference(identity, Tenant{}, "", "", "")),
+	} {
+		if !errors.As(err, &refused) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 	if _, err := NewScope("acme.com:443", "global", "eu-west-1"); err == nil {
 		t.Fatal("an org with a port is a scope")
+	}
+}
+
+// second is the error of a constructor's answer.
+func second[T any](_ T, err error) error { return err }
+
+// WP-11: a prefix constructor makes exactly the text of its vector, a prefix the parser reads as
+// the same, and NewPermguardIDPrefixForInstances refuses a singleton's kind and a kind only
+// `platform` has under an Account ID, `invalid_argument`, for the reason the vector names.
+func TestPrefixConstructorsMakeWhatTheParserReads(t *testing.T) {
+	var vectors identifierVectors
+	readContract(t, "identifiers.json", &vectors)
+	at := vectors.PrefixConstruction.Scope
+	scope, err := NewScope(at.Org, at.Partition, at.Region)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vectors.PrefixConstruction.Accepted) == 0 || len(vectors.PrefixConstruction.Refused) == 0 {
+		t.Fatal("prefix_construction holds no vectors")
+	}
+	for _, vector := range vectors.PrefixConstruction.Accepted {
+		made, err := constructedPrefix(t, scope, vector)
+		if err != nil || made.String() != vector.Text {
+			t.Errorf("%+v makes %q (%v)", vector, made, err)
+			continue
+		}
+		read, err := ParsePermguardIDPrefix(vector.Text)
+		if err != nil || !reflect.DeepEqual(read, made) {
+			t.Errorf("%q reads as %+v, not %+v (%v)", vector.Text, read, made, err)
+		}
+	}
+	for _, vector := range vectors.PrefixConstruction.Refused {
+		_, err := constructedPrefix(t, scope, vector)
+		refusedFor(t, refusedVector{Text: vector.Constructor + " " + vector.Tenant + " " + vector.Kind, Code: vector.Code, Reason: vector.Reason}, err, ExpectedPrefix)
+	}
+}
+
+// WP-11: a client never generates a name, the server that creates the resource does (D-020); every
+// UUID v7 the vectors lay out is a name this SDK reads as a UUID and keeps as written.
+func TestEveryGeneratedUUIDv7IsANameKeptAsWritten(t *testing.T) {
+	var vectors identifierVectors
+	readContract(t, "identifiers.json", &vectors)
+	if len(vectors.UUIDv7) == 0 {
+		t.Fatal("uuid_v7 holds no vectors")
+	}
+	for _, vector := range vectors.UUIDv7 {
+		name, err := ParseName(vector.Text)
+		if err != nil || !name.IsUUID() || name.String() != vector.Text {
+			t.Errorf("%q reads as %q, a UUID %t (%v)", vector.Text, name, name.IsUUID(), err)
+		}
 	}
 }
 
@@ -422,7 +595,7 @@ func TestSec048ResourcesAndSelectorsHaveOneNativeForm(t *testing.T) {
 			t.Errorf("%q: %v", vector.Text, err)
 			continue
 		}
-		got := []string{resource.Plane(), string(resource.Tenant()), resource.Zone(), resource.Ledger(), resource.String()}
+		got := []string{resource.Plane(), resource.Tenant().String(), resource.Zone(), resource.Ledger(), resource.String()}
 		want := []string{orEmpty(vector.Plane), orEmpty(vector.Tenant), orEmpty(vector.Zone), orEmpty(vector.Ledger), vector.Text}
 		if !reflect.DeepEqual(got, want) || resource.IsHost() != (vector.Type == "host") {
 			t.Errorf("%q reads as %v, not %v", vector.Text, got, want)
@@ -445,7 +618,7 @@ func TestSec048ResourcesAndSelectorsHaveOneNativeForm(t *testing.T) {
 			continue
 		}
 		at := selector.Resource()
-		got := []string{string(selector.Form()), at.Plane(), string(at.Tenant()), at.Zone(), at.Ledger(), selector.String()}
+		got := []string{string(selector.Form()), at.Plane(), at.Tenant().String(), at.Zone(), at.Ledger(), selector.String()}
 		want := []string{vector.Form, orEmpty(vector.Plane), orEmpty(vector.Tenant), orEmpty(vector.Zone), orEmpty(vector.Ledger), vector.Text}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%q reads as %v, not %v", vector.Text, got, want)

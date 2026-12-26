@@ -44,7 +44,7 @@ func (r Resource) IsHost() bool { return r.host }
 // Plane is the Plane the resource is on; empty for the Host.
 func (r Resource) Plane() string { return r.plane }
 
-// Tenant is the resource's tenant; empty above it.
+// Tenant is the resource's tenant; the zero value above it.
 func (r Resource) Tenant() Tenant { return r.tenant }
 
 // Zone is the zone's id; empty above it.
@@ -62,8 +62,8 @@ func (r Resource) String() string {
 		return ""
 	}
 	text := "plane/" + r.plane
-	if r.tenant != "" {
-		text += "/tenant/" + string(r.tenant)
+	if !r.tenant.IsZero() {
+		text += "/tenant/" + r.tenant.text
 	}
 	if r.zone != "" {
 		text += "/profile/native/zone/" + r.zone
@@ -80,7 +80,7 @@ func (r Resource) parts() []string {
 		return []string{"host"}
 	}
 	parts := []string{r.plane}
-	for _, part := range []string{string(r.tenant), r.zone, r.ledger} {
+	for _, part := range []string{r.tenant.text, r.zone, r.ledger} {
 		if part == "" {
 			break
 		}
@@ -123,10 +123,14 @@ func readResource(text string) (Resource, string) {
 	if len(rest) == 0 {
 		return resource, ""
 	}
-	if len(rest) < 2 || rest[0] != "tenant" || !Tenant(rest[1]).IsValid() {
+	tenant, ok := Tenant{}, false
+	if len(rest) >= 2 && rest[0] == "tenant" {
+		tenant, ok = tenantNamed(rest[1])
+	}
+	if !ok {
 		return Resource{}, "below a Plane comes its tenant: `tenant/{tenant}`, `platform` or an Account ID, 16 decimal digits"
 	}
-	resource.tenant = Tenant(rest[1])
+	resource.tenant = tenant
 	below := rest[2:]
 	if len(below) == 0 {
 		return resource, ""
@@ -204,7 +208,7 @@ func (s Selector) Covers(resource Resource) bool {
 	switch s.form {
 	case SelectorExactly:
 		// `plane/authority` alone is the whole Authority Plane, its tenants included.
-		if !s.at.host && s.at.plane == PlaneAuthority && s.at.tenant == "" {
+		if !s.at.host && s.at.plane == PlaneAuthority && s.at.tenant.IsZero() {
 			return atOrAbove(at, parts)
 		}
 		return equalParts(at, parts)
@@ -213,7 +217,7 @@ func (s Selector) Covers(resource Resource) bool {
 	case SelectorNative:
 		return len(parts) >= 3 && equalParts(at, parts[:2])
 	case SelectorEveryTenant:
-		return !resource.host && resource.plane == s.at.plane && resource.tenant != ""
+		return !resource.host && resource.plane == s.at.plane && !resource.tenant.IsZero()
 	default:
 		return false
 	}
@@ -265,16 +269,17 @@ func readSelector(text string) (Selector, string) {
 		if parts[5] != "native" {
 			return Selector{}, fmt.Sprintf("the resource profile is `native`, never `%s`", parts[5])
 		}
-		if !Tenant(parts[3]).IsValid() {
+		tenant, ok := tenantNamed(parts[3])
+		if !ok {
 			return Selector{}, fmt.Sprintf("`%s` is not a tenant", parts[3])
 		}
-		return Selector{form: SelectorNative, at: Resource{plane: parts[1], tenant: Tenant(parts[3])}}, ""
+		return Selector{form: SelectorNative, at: Resource{plane: parts[1], tenant: tenant}}, ""
 	}
 	resource, why := readResource(above)
 	if why != "" {
 		return Selector{}, why
 	}
-	if resource.plane == PlaneAuthority && resource.tenant != "" && resource.zone == "" {
+	if resource.plane == PlaneAuthority && !resource.tenant.IsZero() && resource.zone == "" {
 		return Selector{}, "`plane/authority/tenant/{tenant}` takes no `/*`: `plane/authority` covers it"
 	}
 	return Selector{form: SelectorUnder, at: resource}, ""

@@ -15,6 +15,8 @@ const (
 	ExpectedReference  Expected = "a reference"
 	ExpectedName       Expected = "a name"
 	ExpectedTenant     Expected = "a tenant"
+	ExpectedKind       Expected = "a kind"
+	ExpectedObjectKind Expected = "an object kind"
 	ExpectedSPIFFEID   Expected = "the SPIFFE ID of a Permguard ID"
 )
 
@@ -108,8 +110,8 @@ var sentences = map[ParseReason]string{
 	ReasonShape: "its segments are not one of the forms it takes",
 }
 
-// ParseError is a text refused as a Permguard ID, a prefix, a reference, a name, a tenant or a
-// SPIFFE ID: always `invalid_argument`, with the reason. errors.As finds the Refusal it is, of
+// ParseError is a text refused as a Permguard ID, a prefix, a reference, a name, a tenant, a kind,
+// an object kind or a SPIFFE ID: always `invalid_argument`, with the reason. errors.As finds the Refusal it is, of
 // class `validation`.
 type ParseError struct {
 	Expected Expected

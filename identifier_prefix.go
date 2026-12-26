@@ -32,29 +32,38 @@ func (p PermguardIDPrefix) Depth() int { return len(p.segments) }
 // Region is the region, when the prefix reaches it; empty otherwise.
 func (p PermguardIDPrefix) Region() string { return p.segment(0) }
 
-// Tenant is the tenant, when the prefix reaches it; empty for a prefix above it, which covers
-// every tenant.
-func (p PermguardIDPrefix) Tenant() Tenant { return Tenant(p.segment(1)) }
+// Tenant is the tenant, the fourth segment, when the prefix reaches it; the zero value for a
+// prefix above it, which covers every tenant.
+func (p PermguardIDPrefix) Tenant() Tenant {
+	tenant, _ := tenantNamed(p.segment(1))
+	return tenant
+}
 
-// Kind is the kind every identifier it covers is of, when the prefix reaches it; empty otherwise.
-func (p PermguardIDPrefix) Kind() Kind { return Kind(p.segment(2)) }
+// Kind is the kind every identifier it covers is of, the fifth segment, when the prefix reaches
+// it; the zero value otherwise.
+func (p PermguardIDPrefix) Kind() Kind {
+	kind, _ := kindNamed(p.segment(2))
+	return kind
+}
 
 // Pool is the pool every identifier it covers lies in, when the prefix reaches it below
-// `identity-pool/`; empty otherwise.
+// `identity-pool/`; the zero value otherwise.
 func (p PermguardIDPrefix) Pool() Name {
 	if p.Kind() != KindIdentityPool {
-		return ""
+		return Name{}
 	}
-	return Name(p.segment(3))
+	// The parser read it as a name.
+	return Name{p.segment(3)}
 }
 
 // ObjectKind is the object kind every identifier it covers is of, when the prefix reaches it
-// below `identity-pool/{pool}/`; empty otherwise.
+// below `identity-pool/{pool}/`; the zero value otherwise.
 func (p PermguardIDPrefix) ObjectKind() ObjectKind {
 	if p.Kind() != KindIdentityPool {
-		return ""
+		return ObjectKind{}
 	}
-	return ObjectKind(p.segment(4))
+	kind, _ := objectKindNamed(p.segment(4))
+	return kind
 }
 
 func (p PermguardIDPrefix) segment(at int) string {
@@ -84,42 +93,58 @@ func ParsePermguardIDPrefix(text string) (PermguardIDPrefix, error) {
 
 // NewPermguardIDPrefixForScope covers every identifier created in `scope`: `…/{region}/`.
 func NewPermguardIDPrefixForScope(scope Scope) (PermguardIDPrefix, error) {
-	return ParsePermguardIDPrefix(scope.String() + "/")
+	return newPrefix(scope)
 }
 
-// NewPermguardIDPrefixForTenant covers every identifier of `tenant` in `scope`: `…/{region}/{tenant}/`.
+// NewPermguardIDPrefixForTenant covers every identifier of `tenant` in `scope`:
+// `…/{region}/{tenant}/`.
 func NewPermguardIDPrefixForTenant(scope Scope, tenant Tenant) (PermguardIDPrefix, error) {
-	return newPrefix(scope, string(tenant))
+	return newPrefix(scope, prefixPart{tenant.text, ReasonTenant})
 }
 
-// NewPermguardIDPrefixForInstances covers every instance of `kind` of `tenant`, such as every Control Plane:
-// `…/{tenant}/{kind}/`. Refused for a singleton, below which nothing lies, and for a kind only
-// `platform` has under an Account ID.
+// NewPermguardIDPrefixForInstances covers every instance of `kind` of `tenant`, such as every
+// Control Plane: `…/{tenant}/{kind}/`. Refused for a singleton, below which nothing lies,
+// `covers_nothing`, and for a kind only `platform` has under an Account ID, `platform_kind`.
 func NewPermguardIDPrefixForInstances(scope Scope, tenant Tenant, kind Kind) (PermguardIDPrefix, error) {
-	return newPrefix(scope, string(tenant), string(kind))
+	return newPrefix(scope, prefixPart{tenant.text, ReasonTenant}, prefixPart{kind.text, ReasonKind})
 }
 
 // NewPermguardIDPrefixForPool covers every object of the pool `pool` of `tenant`:
 // `…/identity-pool/{pool}/`.
 func NewPermguardIDPrefixForPool(scope Scope, tenant Tenant, pool Name) (PermguardIDPrefix, error) {
-	return newPrefix(scope, string(tenant), string(KindIdentityPool), string(pool))
+	return newPrefix(scope, prefixPart{tenant.text, ReasonTenant}, prefixPart{KindIdentityPool.text, ReasonKind},
+		prefixPart{pool.text, ReasonPoolRequired})
 }
 
 // NewPermguardIDPrefixForPoolObjects covers every object of kind `objectKind` of the pool `pool`:
 // `…/identity-pool/{pool}/{object-kind}/`.
 func NewPermguardIDPrefixForPoolObjects(scope Scope, tenant Tenant, pool Name, objectKind ObjectKind) (PermguardIDPrefix, error) {
-	return newPrefix(scope, string(tenant), string(KindIdentityPool), string(pool), string(objectKind))
+	return newPrefix(scope, prefixPart{tenant.text, ReasonTenant}, prefixPart{KindIdentityPool.text, ReasonKind},
+		prefixPart{pool.text, ReasonPoolRequired}, prefixPart{objectKind.text, ReasonObjectKind})
 }
 
-// newPrefix is the prefix of `scope` and `segments`, each a whole segment, read as the parser
-// reads it.
-func newPrefix(scope Scope, segments ...string) (PermguardIDPrefix, error) {
+// prefixPart is a typed part's text, empty for its zero value, and the reason its absence is
+// refused for.
+type prefixPart struct {
+	text    string
+	missing ParseReason
+}
+
+// newPrefix is the prefix of `scope` and `parts`, each a whole segment its own parser read, read
+// as the parser reads it: what is left to check is the rules of the grammar over them, so a
+// singleton's kind is refused `covers_nothing` and a kind only `platform` has under an Account ID
+// `platform_kind`, as the crate `permguard-id` refuses them. A part left at its zero value is
+// refused for the reason its absence is.
+func newPrefix(scope Scope, parts ...prefixPart) (PermguardIDPrefix, error) {
 	text := scope.String() + "/"
-	for _, segment := range segments {
-		if strings.Contains(segment, "/") {
-			return PermguardIDPrefix{}, parseError(ExpectedPrefix, text+segment+"/", ReasonSegment)
+	if scope.org == "" {
+		return PermguardIDPrefix{}, parseError(ExpectedPrefix, text, ReasonOrg)
+	}
+	for _, part := range parts {
+		if part.text == "" {
+			return PermguardIDPrefix{}, parseError(ExpectedPrefix, text, part.missing)
 		}
-		text += segment + "/"
+		text += part.text + "/"
 	}
 	return ParsePermguardIDPrefix(text)
 }
@@ -181,7 +206,7 @@ func coversSome(below []string) ParseReason {
 		if reason := checkName(tail[0]); reason != "" {
 			return reason
 		}
-		if !ObjectKind(tail[1]).IsKnown() {
+		if !isObjectKind(tail[1]) {
 			return ReasonObjectKind
 		}
 		return ""

@@ -49,7 +49,7 @@ func (r Reference) String() string {
 	if r.plane.text == "" {
 		return ""
 	}
-	text := r.plane.text + "/" + tenantsSegment + "/" + string(r.tenant)
+	text := r.plane.text + "/" + tenantsSegment + "/" + r.tenant.text
 	if r.zone != "" {
 		text += "/profile/native/zones/" + r.zone
 	}
@@ -63,9 +63,14 @@ func (r Reference) String() string {
 }
 
 // NewReference writes the reference to `tenant` of `plane`, its zone and the zone's ledger and ref
-// when given, in the native form, refusing what the canonical form refuses.
+// when given, in the native form, refusing what the canonical form refuses: a zone on a Plane that
+// holds none, a ledger on a Data Plane, a zone or a ledger that is no catalog name or id.
 func NewReference(plane PermguardID, tenant Tenant, zone, ledger, ref string) (Reference, error) {
-	return ParseReference(Reference{plane: plane, tenant: tenant, zone: zone, ledger: ledger, ref: ref}.String())
+	text := Reference{plane: plane, tenant: tenant, zone: zone, ledger: ledger, ref: ref}.String()
+	if tenant.IsZero() && plane.text != "" {
+		return Reference{}, parseError(ExpectedReference, text, ReasonTenant)
+	}
+	return ParseReference(text)
 }
 
 // ParseReference reads a reference in its canonical form: a profile other than `native`, or none
@@ -105,10 +110,11 @@ func referenceBelow(plane PermguardID, below string) (Reference, ParseReason) {
 	if len(parts) < 2 || parts[0] != tenantsSegment {
 		return Reference{}, ReasonShape
 	}
-	if !Tenant(parts[1]).IsValid() {
+	tenant, ok := tenantNamed(parts[1])
+	if !ok {
 		return Reference{}, ReasonTenant
 	}
-	reference := Reference{plane: plane, tenant: Tenant(parts[1])}
+	reference := Reference{plane: plane, tenant: tenant}
 	holdsZones := plane.kind == KindControlPlane || plane.kind == KindDataPlane
 	holdsLedgers := plane.kind == KindControlPlane
 	after := parts[2:]

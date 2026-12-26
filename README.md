@@ -323,7 +323,7 @@ The SDK reads and writes each in its one canonical form, as the server does, and
 | ------------ | ------------------------ | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | Permguard ID | `ParsePermguardID`       | `NewSingleton`, `NewInstance`, `NewIdentityPool`, `NewPoolObject` | `permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01`                                             |
 | SPIFFE ID    | `ParseSPIFFEID`          | `PermguardID.SPIFFEID`                                            | `spiffe://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01`                                                |
-| Prefix       | `ParsePermguardIDPrefix` | `NewPermguardIDPrefixForTenant`, `…ForInstances`, `…ForPool`, …   | `permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/`                                      |
+| Prefix       | `ParsePermguardIDPrefix` | `NewPermguardIDPrefixForScope`, `…ForTenant`, `…ForInstances`, …  | `permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/`                                      |
 | Reference    | `ParseReference`         | `NewReference`                                                    | `permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/platform/profile/native/zones/invoices` |
 | Resource     | `ParseResource`          | `NewResource`                                                     | `plane/data/tenant/platform/profile/native/zone/<zone id>/ledger/<ledger id>`                                         |
 | Selector     | `ParseSelector`          | `NewSelector`                                                     | `plane/data/tenant/platform/profile/native/zone/<zone id>/*`                                                          |
@@ -333,9 +333,25 @@ scope, err := permguard.NewScope("acme.com", "global", "eu-west-1")
 if err != nil {
 	return err
 }
-mario, err := permguard.NewPoolObject(scope, permguard.TenantPlatform, "default", permguard.ObjectKindIdentity, "mario")
+pool, err := permguard.ParseName("default")
+if err != nil {
+	return err
+}
+mario, err := permguard.ParseName("mario")
+if err != nil {
+	return err
+}
+identity, err := permguard.NewPoolObject(scope, permguard.TenantPlatform, pool, permguard.ObjectKindIdentity, mario)
 // permguard://acme.com/global/eu-west-1/platform/identity-pool/default/identity/mario
+controlPlanes, err := permguard.NewPermguardIDPrefixForInstances(scope, permguard.TenantPlatform, permguard.KindControlPlane)
+// permguard://acme.com/global/eu-west-1/platform/control-plane/
 ```
+
+`Tenant`, `Kind`, `ObjectKind` and `Name` are opaque: a value is one of the SDK's own, `TenantPlatform`, `KindControlPlane` or `ObjectKindIdentity` among them, or read by `ParseTenant`, `ParseKind`, `ParseObjectKind` or `ParseName`, so `permguard.Tenant("x")` does not compile and an invalid part cannot be built.
+Their zero value is no part at all: every constructor refuses it, for the reason the parser gives a missing part, and `IsZero` says when an accessor has none to return.
+Each reads and writes its text with `String`, `MarshalText` and `UnmarshalText`, which refuses what its parser refuses.
+`NewPermguardIDPrefixForScope`, `…ForTenant`, `…ForInstances`, `…ForPool` and `…ForPoolObjects` build a prefix from the scope and the same typed parts, so a prefix is never written by hand; `NewPermguardIDPrefixForInstances` refuses a singleton's kind, below which nothing lies, `covers_nothing`, and a kind only `platform` has under an Account ID, `platform_kind`.
+A prefix's `Region`, `Tenant`, `Kind`, `Pool` and `ObjectKind` are the zero value where it stops before them.
 
 A refused identifier, prefix, reference, name or SPIFFE ID is a `*permguard.ParseError` whose `Reason` is the token of Permguard's shared vectors, such as `no_tenant` for the form before Permguard IDs; `errors.As` finds the `*permguard.Refusal` it is, `invalid_argument` of class `validation`.
 The client never makes a name: the server that creates a resource does.
