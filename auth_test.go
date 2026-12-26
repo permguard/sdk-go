@@ -432,7 +432,7 @@ func TestThePlatformPlanesDocumentIsCheckedAsTheSpecificationAsksAClient(t *test
 	for name, read := range map[string]string{
 		"the members a client checks only": checked,
 		"a member it does not know":        strings.Replace(string(served), `"version":1`, `"later":{"sources":[]},"version":1`, 1),
-		"another digest":                   strings.Replace(string(served), `"digest":"sha256:8`, `"digest":"sha256:9`, 1),
+		"another digest":                   strings.Replace(string(served), `"digest":"sha256:f`, `"digest":"sha256:0`, 1),
 		"another platform kind":            strings.Replace(string(served), `platform/platform-plane"`, `platform/audit-plane/default"`, 1),
 		"an audit plane of another kind":   strings.Replace(string(served), `audit-plane/default"`, `inventory-plane/default"`, 1),
 		"no infrastructure":                strings.Replace(string(served), `"infrastructure":{"sources":[{"kind":"x509","name":"local"}]},`, ``, 1),
